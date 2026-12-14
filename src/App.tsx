@@ -12,14 +12,18 @@ import { RoomModal } from './components/RoomModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ShopModal } from './components/ShopModal';
 import {
+  AVATAR_PRESETS,
   DIFFICULTY_MULTIPLIERS,
   MAP_DEFINITIONS,
+  SHOP_GEAR_CATALOG,
   computePlayerCombatStats,
   expForNextLevel,
+  makeGearItemFromTemplate,
 } from './data/gameData';
 import { AetherfallEngine, type EngineHudSnapshot } from './game/AetherfallEngine';
 import {
   clearLocalSession,
+  createFreshDailyQuests,
   loadLocalSession,
   loginPlayerAccount,
   normalizeDailyQuests,
@@ -40,6 +44,7 @@ import type {
   DropItemRuntime,
   GameSettings,
   PlayerProfile,
+  QuickChatMessage,
   RoomData,
   RoomPlayerState,
 } from './types/game';
@@ -78,7 +83,54 @@ const INITIAL_HUD: EngineHudSnapshot = {
   nearTrainingDummy: false,
   activeWeaponElement: 'Light',
   trainingDps: { dps: 0, totalDamage: 0, maxHit: 0, activeSeconds: 0 },
+  radarData: {
+    arenaRadius: 23,
+    player: { x: 0, z: 3.2, rotY: Math.PI },
+    allies: [],
+    enemies: [],
+  },
 };
+
+function createDemoPreviewProfile(): PlayerProfile {
+  const sword = makeGearItemFromTemplate(SHOP_GEAR_CATALOG[0], 3);
+  const armor = makeGearItemFromTemplate(
+    SHOP_GEAR_CATALOG.find((g) => g.slot === 'armor') || SHOP_GEAR_CATALOG[1],
+    3
+  );
+  return {
+    id: 'demo_preview',
+    username: 'fachry_demo',
+    display_name: 'Fachry',
+    bio: 'Ksatria Pelindung Aetherfall.',
+    avatar_url: AVATAR_PRESETS[0].url,
+    active_title: 'Crown Seeker',
+    unlocked_titles: ['Adventurer of Aetherfall', 'Crown Seeker'],
+    active_class: 'Paladin',
+    level: 16,
+    exp: 840,
+    gold: 24500,
+    summon_tickets: 12,
+    equipped_weapon: sword.uid,
+    equipped_armor: armor.uid,
+    unlocked_maps: [1, 2, 3, 4, 5],
+    claimed_codes: [],
+    gearItems: [sword, armor],
+    meta: {
+      crystals: 45,
+      healthPotions: 5,
+      manaElixirs: 3,
+      equippedRelicUid: null,
+      weaponPityEpic: 2,
+      weaponPityLegendary: 12,
+      armorPityEpic: 1,
+      armorPityLegendary: 8,
+      kills: 42,
+      bossKills: 4,
+      questsCleared: 6,
+      dailyQuests: createFreshDailyQuests(),
+    },
+  };
+}
 
 export default function App() {
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
@@ -101,6 +153,7 @@ export default function App() {
 
   const [currentRoom, setCurrentRoom] = useState<RoomData | null>(null);
   const [roomPlayers, setRoomPlayers] = useState<RoomPlayerState[]>([]);
+  const [quickChatMessages, setQuickChatMessages] = useState<QuickChatMessage[]>([]);
   const [battleHud, setBattleHud] = useState<EngineHudSnapshot>(INITIAL_HUD);
   const [battleResult, setBattleResult] = useState<
     null | { victory: boolean; mapId: number; goldEarned: number; expEarned: number; unlockedNext?: number }
@@ -118,10 +171,16 @@ export default function App() {
   roomRef.current = currentRoom;
   roomPlayersRef.current = roomPlayers;
 
-  // Persistent Auto-Login on mount from localStorage (aetherfall_session)
+  // Persistent Auto-Login on mount from localStorage (aetherfall_session), with optional ?autostart=1 preview mode
   useEffect(() => {
     const saved = loadLocalSession();
+    const params = new URLSearchParams(window.location.search);
+    const autostart = params.get('autostart') === '1';
+
     if (!saved) {
+      if (autostart) {
+        setProfile(createDemoPreviewProfile());
+      }
       setRestoringSession(false);
       return;
     }
@@ -133,6 +192,9 @@ export default function App() {
         setProfile(res.profile);
       } else {
         clearLocalSession();
+        if (autostart) {
+          setProfile(createDemoPreviewProfile());
+        }
       }
       setRestoringSession(false);
     })();
@@ -140,6 +202,19 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Mirror primary game state on body for accessibility/verification
+  useEffect(() => {
+    if (!profile) {
+      document.body.dataset.state = 'title';
+    } else if (battleResult) {
+      document.body.dataset.state = 'gameover';
+    } else if (sceneMode === 'battle') {
+      document.body.dataset.state = 'playing';
+    } else {
+      document.body.dataset.state = 'lobby';
+    }
+  }, [profile, battleResult, sceneMode]);
 
   // Fullscreen listener
   useEffect(() => {
@@ -165,12 +240,18 @@ export default function App() {
     }
   }, [requestFullscreenAndLandscape]);
 
-  // Continuous Cloud Auto-Save whenever profile mutates
+  // Continuous Cloud Auto-Save whenever profile mutates (skipped for ephemeral demo preview)
   const updateProfileWithCloudSave = useCallback((updater: PlayerProfile | ((prev: PlayerProfile) => PlayerProfile)) => {
     setProfile((prev) => {
       if (!prev) return prev;
       const next = typeof updater === 'function' ? updater(prev) : updater;
       profileRef.current = next;
+
+      if (next.id === 'demo_preview') {
+        setCloudStatus('synced');
+        return next;
+      }
+
       setCloudStatus('syncing');
 
       if (saveTimerRef.current !== null) {
@@ -310,6 +391,22 @@ export default function App() {
 
     engineRef.current = engine;
 
+    const params = new URLSearchParams(window.location.search);
+    const battleParam = Number(params.get('battle') || '0');
+    const waveParam = Number(params.get('wave') || '1');
+    if (params.get('autostart') === '1' && battleParam >= 1 && battleParam <= 5) {
+      setCurrentRoom({
+        room_code: 'SOLO',
+        host_username: profile.username,
+        map_id: battleParam,
+        difficulty: 'Nightmare',
+        status: 'playing',
+        max_players: 1,
+      });
+      setSceneMode('battle');
+      engine.startBattleMap(battleParam, 'Nightmare', true, 1, waveParam >= 1 && waveParam <= 5 ? waveParam : 1);
+    }
+
     return () => {
       engine.dispose();
       engineRef.current = null;
@@ -395,12 +492,38 @@ export default function App() {
         onDropsSync: (drops) => engineRef.current?.applyRemoteDrops(drops),
         onTeamEffect: (eff) => engineRef.current?.applyRemoteTeamEffect(eff),
         onVictory: (v) => handleVictoryLocal(v.mapId, v.difficulty),
+        onQuickChat: (msg) => {
+          setQuickChatMessages((prev) => [
+            ...prev.slice(-14),
+            {
+              id: msg.id,
+              sender: msg.sender,
+              classType: (msg.classType as ClassType) || 'Paladin',
+              text: msg.text,
+              timestamp: msg.timestamp,
+            },
+          ]);
+        },
       });
 
       roomSubRef.current = sub;
     },
     [handleVictoryLocal]
   );
+
+  const handleSendQuickChat = useCallback((text: string) => {
+    const cur = profileRef.current;
+    if (!cur) return;
+    const msg: QuickChatMessage = {
+      id: `qc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      sender: cur.display_name,
+      classType: cur.active_class,
+      text,
+      timestamp: Date.now(),
+    };
+    setQuickChatMessages((prev) => [...prev.slice(-14), msg]);
+    roomSubRef.current?.sendQuickChat(msg);
+  }, []);
 
   // Clean up room on unload
   useEffect(() => {
@@ -550,6 +673,8 @@ export default function App() {
               roomPlayers={roomPlayers}
               cloudStatus={cloudStatus}
               isFullscreen={isFullscreen}
+              quickChatMessages={quickChatMessages}
+              onSendQuickChat={handleSendQuickChat}
               onToggleFullscreen={toggleFullscreen}
               onOpenSettings={() => setActiveModal('settings')}
               onExitToLobby={handleExitBattleToLobby}
@@ -634,35 +759,39 @@ export default function App() {
           {/* Victory / Defeat Result Overlay */}
           {battleResult && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-              <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#0d111b] p-6 text-center shadow-2xl">
+              <div
+                className={`w-full max-w-md rounded-sm p-6 text-center shadow-2xl ${
+                  battleResult.victory ? 'df-glass' : 'df-glass-boss'
+                }`}
+              >
                 {battleResult.victory ? (
                   <>
-                    <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-amber-400/50 bg-amber-500/20">
-                      <Trophy className="h-7 w-7 text-amber-300" />
+                    <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-[#C8A96E] bg-amber-500/20">
+                      <Trophy className="h-7 w-7 text-[#f2d492]" />
                     </div>
-                    <h2 className="font-display text-2xl font-extrabold text-amber-300">Kemenangan Agung!</h2>
+                    <h2 className="font-display text-2xl font-extrabold text-[#f2d492]">Kemenangan Agung!</h2>
                     <p className="mt-1 text-xs text-stone-300">
                       Boss wilayah {MAP_DEFINITIONS.find((m) => m.id === battleResult.mapId)?.name} berhasil ditaklukkan!
                     </p>
                     <div className="my-4 grid grid-cols-2 gap-2.5 text-xs font-mono-num">
-                      <div className="rounded-lg border border-stone-800 bg-[#090c13] p-3">
+                      <div className="rounded-sm border border-[#C8A96E]/30 bg-[#090c13] p-3">
                         <div className="text-stone-400">Gold Hadiah</div>
-                        <div className="text-base font-bold text-amber-300">+{battleResult.goldEarned.toLocaleString()}</div>
+                        <div className="text-base font-bold text-[#f2d492]">+{battleResult.goldEarned.toLocaleString()}</div>
                       </div>
-                      <div className="rounded-lg border border-stone-800 bg-[#090c13] p-3">
+                      <div className="rounded-sm border border-[#C8A96E]/30 bg-[#090c13] p-3">
                         <div className="text-stone-400">EXP Diperoleh</div>
                         <div className="text-base font-bold text-sky-300">+{battleResult.expEarned.toLocaleString()}</div>
                       </div>
                     </div>
                     {battleResult.unlockedNext && (
-                      <div className="mb-4 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+                      <div className="mb-4 rounded-sm border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
                         Map Baru Terbuka: {MAP_DEFINITIONS.find((m) => m.id === battleResult.unlockedNext)?.name}!
                       </div>
                     )}
                   </>
                 ) : (
                   <>
-                    <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-rose-500/50 bg-rose-950/50">
+                    <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-rose-500/60 bg-rose-950/50">
                       <RotateCcw className="h-7 w-7 text-rose-300" />
                     </div>
                     <h2 className="font-display text-2xl font-extrabold text-rose-300">Ekspedisi Gagal</h2>
@@ -674,7 +803,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleExitBattleToLobby}
-                  className="w-full rounded-xl bg-amber-500 py-2.5 text-sm font-bold text-stone-950 hover:bg-amber-400"
+                  className="w-full rounded-sm border border-[#f2d492]/75 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] py-2.5 text-sm font-extrabold text-stone-950 hover:brightness-110"
                 >
                   Kembali ke Lobi Safe Zone
                 </button>

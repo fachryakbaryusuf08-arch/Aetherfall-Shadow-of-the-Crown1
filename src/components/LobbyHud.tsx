@@ -11,10 +11,12 @@ import {
   ChevronUp,
   ScrollText,
   Crosshair,
-  Shield,
   RotateCcw,
   Zap,
   Target,
+  Coins,
+  Ticket,
+  Gem,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../audio/soundEngine';
@@ -29,6 +31,13 @@ import {
 import type { EngineHudSnapshot } from '../game/AetherfallEngine';
 import { normalizeDailyQuests } from '../services/playerService';
 import type { ClassType, CloudSyncStatus, PlayerProfile, RoomData, RoomPlayerState } from '../types/game';
+import {
+  ClassEmblem,
+  DashRollEmblem,
+  SkillEmblem,
+  SwordEmblem,
+} from './FantasyIcons';
+import { MinimapRadar } from './MinimapRadar';
 
 interface LobbyHudProps {
   profile: PlayerProfile;
@@ -52,6 +61,8 @@ interface LobbyHudProps {
   onResetDps: () => void;
   onJoystickMove: (x: number, y: number) => void;
 }
+
+const JOYSTICK_MAX_RADIUS = 56;
 
 export function LobbyHud({
   profile,
@@ -83,7 +94,6 @@ export function LobbyHud({
   onJoystickMoveRef.current = onJoystickMove;
   const [joyActiveAnchor, setJoyActiveAnchor] = useState<{ left: number; top: number } | null>(null);
   const [joyKnob, setJoyKnob] = useState({ x: 0, y: 0 });
-  const JOYSTICK_MAX_RADIUS = 56;
 
   const updateJoystick = (cx: number, cy: number) => {
     let dx = cx - joyOriginClient.current.x;
@@ -167,12 +177,18 @@ export function LobbyHud({
   const stats = computePlayerCombatStats(profile);
   const cls = CLASS_DEFINITIONS[profile.active_class];
   const nextExp = expForNextLevel(profile.level);
-  const expPct = Math.min(100, Math.round((profile.exp / Math.max(1, nextExp)) * 100));
+  const expPct = Math.max(0, Math.min(100, Math.round((profile.exp / Math.max(1, nextExp)) * 100)));
+  const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
+  const mpPct = Math.max(0, Math.min(100, (hud.mp / Math.max(1, hud.maxMp)) * 100));
+
   const daily = normalizeDailyQuests(profile.meta.dailyQuests);
   const hasClaimableDaily = DAILY_QUEST_DEFINITIONS.some(
     (q) => daily[q.key] >= q.target && !daily.claimed[q.key]
   );
   const activeElem = ELEMENT_META[hud.activeWeaponElement];
+
+  const comboCircumference = 2 * Math.PI * 30;
+  const comboDashOffset = comboCircumference * (1 - hud.comboStep / 3);
 
   const fireAction = (e: React.PointerEvent, action: () => void, playClick = true) => {
     e.stopPropagation();
@@ -182,7 +198,7 @@ export function LobbyHud({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3.5">
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3">
       {/* Floating Damage Numbers (active when hitting Lobby Training Dummies) */}
       {hud.floatingDamages.length > 0 && (
         <div className="pointer-events-none fixed inset-0 overflow-hidden z-10">
@@ -192,9 +208,25 @@ export function LobbyHud({
               style={{ left: fd.screenX, top: fd.screenY }}
               className="absolute -translate-x-1/2 flex flex-col items-center pointer-events-none"
             >
-              {fd.isWeakness && (
-                <span className="mb-0.5 rounded bg-amber-950/90 border border-amber-400/70 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-amber-200 uppercase drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)] whitespace-nowrap">
-                  WEAKNESS!
+              {fd.kind === 'crit' && (
+                <div className="mb-0.5 flex items-center gap-1 whitespace-nowrap">
+                  <span className="rounded-sm bg-amber-950/92 border border-[#C8A96E] px-1.5 py-0.5 text-[9px] font-black tracking-widest text-amber-200 uppercase shadow">
+                    CRITICAL!
+                  </span>
+                  {fd.element && (
+                    <span
+                      className={`rounded-sm border px-1 py-0.5 text-[9px] font-black uppercase ${
+                        ELEMENT_META[fd.element].border
+                      } ${ELEMENT_META[fd.element].bg} ${ELEMENT_META[fd.element].text}`}
+                    >
+                      [{fd.element.toUpperCase()}]
+                    </span>
+                  )}
+                </div>
+              )}
+              {fd.kind !== 'crit' && fd.isWeakness && (
+                <span className="mb-0.5 rounded-sm bg-amber-950/90 border border-[#C8A96E]/80 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-amber-200 uppercase whitespace-nowrap">
+                  WEAKNESS{fd.element ? ` · ${fd.element.toUpperCase()}` : ''}
                 </span>
               )}
               <div
@@ -218,53 +250,121 @@ export function LobbyHud({
         </div>
       )}
 
-      {/* Top Row: Profile Card + Optional Training DPS Meter (Left) & Currencies/System Buttons (Right) */}
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-2.5">
+      {/* Top Row: Octagonal Profile Card + DPS Meter (Left), Safe Zone Banner (Center), Resources + Radar (Right) */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-2 shrink-0">
           <button
             type="button"
             onClick={() => { soundEngine.playSfx('click'); onOpenProfile(); }}
-            className="pointer-events-auto flex items-center gap-3 rounded-xl border border-amber-500/35 bg-[#0c101a]/92 px-3.5 py-2.5 text-left transition hover:border-amber-400/70"
+            className="pointer-events-auto df-glass rounded-sm px-3 py-2 flex items-center gap-2.5 text-left transition hover:border-[#f2d492] min-w-[265px]"
+            aria-label={`Buka profil ${profile.display_name}`}
           >
-            <img
-              src={profile.avatar_url}
-              alt={profile.display_name}
-              referrerPolicy="no-referrer"
-              className="h-11 w-11 rounded-lg border border-amber-400/40 object-cover bg-stone-900"
-            />
-            <div className="min-w-[165px]">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-stone-100 truncate max-w-[130px]">
-                  {profile.display_name}
+            {/* Octagonal Gold-Framed Portrait + Level Badge */}
+            <div className="relative shrink-0">
+              <div className="df-octa-frame bg-gradient-to-br from-[#f2d492] via-[#C8A96E] to-[#7c5c28] p-[2px]">
+                <img
+                  src={profile.avatar_url}
+                  alt={profile.display_name}
+                  referrerPolicy="no-referrer"
+                  className="df-octa-frame h-12 w-12 object-cover bg-stone-950"
+                />
+              </div>
+              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-sm border border-[#C8A96E] bg-[#0b0d14] px-1.5 py-[1px] font-mono-num text-[9px] font-extrabold text-[#f2d492] shadow">
+                Lv.{profile.level}
+              </span>
+            </div>
+
+            <div className="flex-1 min-w-[175px]">
+              <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                <span className="font-bold text-stone-100 truncate max-w-[140px]">
+                  {profile.display_name} <span className="text-[#C8A96E]">· {profile.active_class}</span>
                 </span>
-                <span className="font-mono-num text-xs font-bold text-amber-300">Lv.{profile.level}</span>
+                <span className="font-mono-num text-[11px] font-bold text-[#e5c98b]">
+                  GS {stats.gearScore}
+                </span>
               </div>
-              <div className="text-[11px] text-amber-200/80 truncate max-w-[180px]">
-                {profile.active_title}
-              </div>
-              <div className="mt-1 flex items-center gap-2">
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-stone-800">
-                  <div className="h-full bg-amber-400 transition-all" style={{ width: `${expPct}%` }} />
+
+              {/* HP Bar */}
+              <div className="mb-1">
+                <div className="flex justify-between text-[10px] font-mono-num text-stone-200 leading-none mb-0.5">
+                  <span className="text-rose-300 font-bold">HP</span>
+                  <span>
+                    {hud.hp.toLocaleString()} / {hud.maxHp.toLocaleString()}
+                  </span>
                 </div>
-                <span className="font-mono-num text-[10px] text-stone-400">GS {stats.gearScore}</span>
+                <div className="h-1.5 w-full overflow-hidden rounded-[2px] border border-rose-950/90 bg-stone-950/90">
+                  <div
+                    className="h-full bg-gradient-to-r from-red-700 via-rose-500 to-red-400 transition-all"
+                    style={{ width: `${hpPct}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* MP Bar */}
+              <div className="mb-1">
+                <div className="flex justify-between text-[10px] font-mono-num text-stone-200 leading-none mb-0.5">
+                  <span className="text-sky-300 font-bold">MP</span>
+                  <span>
+                    {hud.mp} / {hud.maxMp}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-[2px] border border-sky-950/90 bg-stone-950/90">
+                  <div
+                    className="h-full bg-gradient-to-r from-blue-700 via-sky-500 to-cyan-400 transition-all"
+                    style={{ width: `${mpPct}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* EXP Thin Gold Bar */}
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono-num text-[9px] font-bold text-[#C8A96E]">EXP</span>
+                <div className="h-1 flex-1 overflow-hidden rounded-[1px] bg-stone-900">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-600 to-yellow-300 transition-all"
+                    style={{ width: `${expPct}%` }}
+                  />
+                </div>
               </div>
             </div>
           </button>
 
+          {/* Squad List in Lobby Room (if teammates joined) */}
+          {roomPlayers.length > 1 && (
+            <div className="space-y-1">
+              {roomPlayers
+                .filter((p) => p.username !== profile.username)
+                .map((rp) => (
+                  <div
+                    key={rp.username}
+                    className="df-glass rounded-sm px-2.5 py-1.5 text-[11px] w-[210px] flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <ClassEmblem classType={rp.active_class} className="h-3.5 w-3.5 shrink-0" />
+                      <span className="font-semibold text-stone-100 truncate">{rp.display_name}</span>
+                    </div>
+                    <span className="text-[10px] font-semibold text-[#C8A96E] shrink-0">
+                      {rp.is_ready ? 'Siap' : rp.active_class}
+                    </span>
+                  </div>
+                ))}
+            </div>
+          )}
+
           {/* Contextual Training Dummy DPS Meter (appears when near Dummies in courtyard) */}
           {hud.nearTrainingDummy && (
-            <div className="pointer-events-auto w-[275px] rounded-xl border border-amber-500/45 bg-[#0b0f19]/95 p-3 shadow-2xl">
+            <div className="pointer-events-auto df-glass w-[275px] rounded-sm p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <Target className="h-3.5 w-3.5 text-amber-400" />
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                  <Target className="h-3.5 w-3.5 text-[#e5c98b]" />
+                  <span className="font-display text-[11px] font-bold uppercase tracking-wider text-[#e5c98b]">
                     DPS Meter · Latihan
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => { soundEngine.playSfx('click'); onResetDps(); }}
-                  className="flex items-center gap-1 rounded border border-stone-700 bg-stone-800/90 px-2 py-0.5 text-[10px] font-semibold text-stone-200 hover:border-amber-400/60 hover:text-amber-300"
+                  className="flex items-center gap-1 rounded-sm border border-[#C8A96E]/40 bg-stone-900/90 px-2 py-0.5 text-[10px] font-semibold text-stone-200 hover:border-[#C8A96E] hover:text-[#f2d492]"
                 >
                   <RotateCcw className="h-2.5 w-2.5" />
                   Reset
@@ -272,19 +372,19 @@ export function LobbyHud({
               </div>
 
               <div className="mt-2 grid grid-cols-3 gap-1.5 text-center font-mono-num">
-                <div className="rounded-lg border border-stone-800 bg-[#080b12] px-1.5 py-1.5">
+                <div className="rounded-sm border border-[#C8A96E]/25 bg-[#080b12]/90 px-1.5 py-1.5">
                   <div className="text-[9px] font-sans uppercase text-stone-400">DPS</div>
-                  <div className="text-sm font-extrabold text-amber-300">
+                  <div className="text-sm font-extrabold text-[#f2d492]">
                     {hud.trainingDps.dps.toLocaleString()}
                   </div>
                 </div>
-                <div className="rounded-lg border border-stone-800 bg-[#080b12] px-1.5 py-1.5">
+                <div className="rounded-sm border border-[#C8A96E]/25 bg-[#080b12]/90 px-1.5 py-1.5">
                   <div className="text-[9px] font-sans uppercase text-stone-400">Total DMG</div>
                   <div className="text-xs font-bold text-stone-100 mt-0.5">
                     {hud.trainingDps.totalDamage.toLocaleString()}
                   </div>
                 </div>
-                <div className="rounded-lg border border-stone-800 bg-[#080b12] px-1.5 py-1.5">
+                <div className="rounded-sm border border-[#C8A96E]/25 bg-[#080b12]/90 px-1.5 py-1.5">
                   <div className="text-[9px] font-sans uppercase text-stone-400">Max Hit</div>
                   <div className="text-xs font-bold text-rose-300 mt-0.5">
                     {hud.trainingDps.maxHit.toLocaleString()}
@@ -303,7 +403,7 @@ export function LobbyHud({
               </div>
 
               {hud.lockedTarget && (
-                <div className="mt-1.5 border-t border-stone-800 pt-1.5 text-[10px] text-stone-300 flex items-center justify-between">
+                <div className="mt-1.5 border-t border-[#C8A96E]/25 pt-1.5 text-[10px] text-stone-300 flex items-center justify-between">
                   <span className="truncate font-semibold text-amber-200">{hud.lockedTarget.name}</span>
                   {hud.lockedTarget.weaknessElement && (
                     <span className={ELEMENT_META[hud.lockedTarget.weaknessElement].text}>
@@ -316,47 +416,80 @@ export function LobbyHud({
           )}
         </div>
 
-        {/* Top-Right: Currencies, Cloud Sync, Settings, Fullscreen */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <div className="flex items-center gap-3 rounded-xl border border-stone-700/80 bg-[#0c101a]/92 px-3.5 py-2 text-xs font-mono-num">
-            <span className="text-amber-300 font-bold">{profile.gold.toLocaleString()} G</span>
-            <span className="text-stone-600">·</span>
-            <span className="text-purple-300 font-bold">{profile.summon_tickets} Tiket</span>
-            <span className="text-stone-600">·</span>
-            <span className="text-cyan-300 font-bold">{profile.meta.crystals} Kristal</span>
+        {/* Top-Center: Safe Zone Location Tag */}
+        <div className="hidden lg:flex flex-col items-center">
+          <div className="df-glass rounded-sm px-4 py-1 text-center">
+            <div className="font-display text-[11px] font-bold tracking-widest text-[#e5c98b] uppercase">
+              Bastion of Aetherfall <span className="text-stone-500">|</span>{' '}
+              <span className="text-stone-200">Safe Zone</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Top-Right: Resources, Static Cloud Sync, Settings, Fullscreen + Circular Minimap Radar */}
+        <div className="pointer-events-auto flex items-start gap-2.5 shrink-0">
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="hidden lg:flex items-center gap-2.5 df-glass rounded-sm px-3 py-1.5 text-xs font-mono-num">
+              <span className="flex items-center gap-1 text-amber-300 font-bold">
+                <Coins className="h-3.5 w-3.5 text-[#C8A96E]" />
+                {profile.gold.toLocaleString()}
+              </span>
+              <span className="text-stone-600">·</span>
+              <span className="flex items-center gap-1 text-purple-300 font-bold">
+                <Ticket className="h-3.5 w-3.5 text-purple-400" />
+                {profile.summon_tickets}
+              </span>
+              <span className="text-stone-600">·</span>
+              <span className="flex items-center gap-1 text-cyan-300 font-bold">
+                <Gem className="h-3.5 w-3.5 text-cyan-400" />
+                {profile.meta.crystals}
+              </span>
+              <span className="text-stone-600">·</span>
+              <span
+                className="flex items-center gap-1 font-sans text-[11px] font-semibold text-emerald-400"
+                title="Sinkronisasi otomatis ke Cloud"
+              >
+                {cloudStatus === 'syncing' ? (
+                  <CloudUpload className="h-3.5 w-3.5 text-amber-300" />
+                ) : (
+                  <CloudCheck className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                <span className="hidden xl:inline whitespace-nowrap">
+                  {cloudStatus === 'syncing' ? 'Syncing' : 'Cloud Synced'}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => { soundEngine.playSfx('click'); onOpenSettings(); }}
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:border-[#f2d492] hover:text-[#e5c98b]"
+                title="Pengaturan Sistem & Kode Redeem"
+                aria-label="Pengaturan"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { soundEngine.playSfx('click'); onToggleFullscreen(); }}
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:border-[#f2d492] hover:text-[#e5c98b]"
+                title="Layar Penuh"
+                aria-label="Layar Penuh"
+              >
+                {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
-          <div
-            className="flex items-center gap-1.5 rounded-xl border border-stone-800 bg-[#0c101a]/92 px-3 py-2 text-xs text-stone-300"
-            title="Sinkronisasi otomatis ke Cloud"
-          >
-            {cloudStatus === 'syncing' ? (
-              <CloudUpload className="h-3.5 w-3.5 text-amber-300" />
-            ) : (
-              <CloudCheck className="h-3.5 w-3.5 text-emerald-400" />
-            )}
-            <span className="whitespace-nowrap">
-              {cloudStatus === 'syncing' ? 'Syncing...' : 'Cloud Synced'}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => { soundEngine.playSfx('click'); onOpenSettings(); }}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-700 bg-[#0c101a]/92 text-stone-200 hover:border-amber-400/60 hover:text-amber-300"
-            title="Pengaturan Sistem & Kode Redeem"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { soundEngine.playSfx('click'); onToggleFullscreen(); }}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-700 bg-[#0c101a]/92 text-stone-200 hover:border-amber-400/60 hover:text-amber-300"
-            title="Layar Penuh"
-          >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
+          <MinimapRadar
+            arenaRadius={hud.radarData.arenaRadius}
+            player={hud.radarData.player}
+            allies={hud.radarData.allies}
+            enemies={hud.radarData.enemies}
+            size={86}
+          />
         </div>
       </div>
 
@@ -367,29 +500,29 @@ export function LobbyHud({
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
-        className="pointer-events-auto fixed left-0 top-28 bottom-24 w-[32vw] touch-none select-none z-10"
+        className="pointer-events-auto fixed left-0 top-28 bottom-20 w-[34vw] touch-none select-none z-10"
       >
         <div
           style={
             joyActiveAnchor
               ? { left: joyActiveAnchor.left, top: joyActiveAnchor.top, transform: 'translate(-50%, -50%)' }
-              : { left: 64, bottom: 16 }
+              : { left: 64, bottom: 20 }
           }
-          className={`pointer-events-none absolute flex h-28 w-28 items-center justify-center rounded-full border transition-opacity duration-150 ${
+          className={`pointer-events-none absolute flex h-28 w-28 items-center justify-center rounded-full border-2 transition-opacity duration-150 ${
             joyActiveAnchor
-              ? 'border-amber-400/85 bg-[#0b0e17]/75 opacity-100 shadow-[0_0_20px_rgba(245,158,11,0.2)]'
-              : 'border-stone-500/30 bg-[#0b0e17]/15 opacity-20'
+              ? 'border-[#f4e4bc]/85 bg-[#0b0e17]/70 opacity-100 shadow-[0_0_24px_rgba(200,169,110,0.3)]'
+              : 'border-[#C8A96E]/30 bg-[#0b0e17]/20 opacity-25'
           }`}
         >
           <div
             style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
-            className="h-10 w-10 rounded-full border border-amber-300/90 bg-amber-500/50 shadow-lg"
+            className="h-10 w-10 rounded-full border border-[#fef3c7]/90 bg-gradient-to-br from-[#e5c98b]/75 to-[#8a6a32]/85 shadow-lg"
           />
         </div>
       </div>
 
-      {/* Bottom Row: Lobby Dock + Contextual Training Combat Buttons (right corner when near Dummy) */}
-      <div className="relative flex items-end justify-between gap-4">
+      {/* Bottom Row: Dark-Fantasy Lobby Dock + Contextual Training Combat Buttons */}
+      <div className="relative flex items-end justify-between gap-4 z-20">
         <div
           className={`flex flex-col ${
             hud.nearTrainingDummy ? 'items-start' : 'mx-auto items-center'
@@ -398,16 +531,16 @@ export function LobbyHud({
           <button
             type="button"
             onClick={() => { soundEngine.playSfx('click'); setDockCollapsed(!dockCollapsed); }}
-            className="pointer-events-auto mb-1.5 flex items-center gap-1 rounded-t-lg border border-b-0 border-stone-700/80 bg-[#0c101a]/92 px-3 py-1 text-[11px] font-medium text-stone-300 hover:text-amber-300"
+            className="pointer-events-auto df-glass mb-1 flex items-center gap-1 rounded-t-sm border-b-0 px-3 py-1 text-[11px] font-medium text-stone-300 hover:text-[#f2d492]"
           >
             {dockCollapsed ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             {dockCollapsed ? 'Tampilkan Menu Lobi' : 'Sembunyikan Menu'}
           </button>
 
           {!dockCollapsed && (
-            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-stone-700/80 bg-[#0c101a]/94 px-3.5 py-2 shadow-2xl max-w-[92vw]">
+            <div className="pointer-events-auto df-glass flex flex-wrap items-center justify-center gap-2 rounded-sm px-3 py-2 max-w-[94vw]">
               {/* 4 Class Selector */}
-              <div className="flex items-center gap-1 rounded-xl bg-[#131927] p-1">
+              <div className="flex items-center gap-1 rounded-sm border border-[#C8A96E]/25 bg-[#090b10]/90 p-1">
                 {(Object.keys(CLASS_DEFINITIONS) as ClassType[]).map((c) => {
                   const active = profile.active_class === c;
                   return (
@@ -415,35 +548,36 @@ export function LobbyHud({
                       key={c}
                       type="button"
                       onClick={() => onSelectClass(c)}
-                      className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
+                      className={`flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs font-semibold transition whitespace-nowrap ${
                         active
-                          ? 'bg-amber-500 text-stone-950'
-                          : 'text-stone-300 hover:text-white'
+                          ? 'bg-gradient-to-b from-[#e5c98b] to-[#b5873a] text-stone-950 font-bold shadow'
+                          : 'text-stone-300 hover:text-[#f2d492]'
                       }`}
                     >
-                      {c}
+                      <ClassEmblem classType={c} className="h-3.5 w-3.5" />
+                      <span>{c}</span>
                     </button>
                   );
                 })}
               </div>
 
-              <div className="h-6 w-px bg-stone-800 hidden md:block" />
+              <div className="h-6 w-px bg-[#C8A96E]/25 hidden md:block" />
 
               {/* Interactive Stations */}
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => { soundEngine.playSfx('click'); onOpenShop(); }}
-                  className="flex items-center gap-1.5 rounded-xl border border-stone-600 bg-[#151c2c] px-3 py-2 text-xs font-semibold text-stone-100 hover:border-amber-400/60 whitespace-nowrap"
+                  className="flex items-center gap-1.5 rounded-sm border border-[#C8A96E]/40 bg-[#141822]/90 px-3 py-2 text-xs font-semibold text-stone-100 hover:border-[#f2d492] hover:text-[#f2d492] whitespace-nowrap"
                 >
-                  <Hammer className="h-4 w-4 text-amber-400" />
+                  <Hammer className="h-4 w-4 text-[#C8A96E]" />
                   Blacksmith &amp; Tas
                 </button>
 
                 <button
                   type="button"
                   onClick={() => { soundEngine.playSfx('click'); onOpenGacha(); }}
-                  className="flex items-center gap-1.5 rounded-xl border border-purple-500/50 bg-purple-950/60 px-3 py-2 text-xs font-semibold text-purple-100 hover:bg-purple-900/70 whitespace-nowrap"
+                  className="flex items-center gap-1.5 rounded-sm border border-purple-400/50 bg-purple-950/65 px-3 py-2 text-xs font-semibold text-purple-100 hover:border-purple-300 hover:bg-purple-900/75 whitespace-nowrap"
                 >
                   <Sparkles className="h-4 w-4 text-purple-300" />
                   Altar Gacha
@@ -452,17 +586,16 @@ export function LobbyHud({
                 <button
                   type="button"
                   onClick={() => { soundEngine.playSfx('click'); onOpenDailyQuests(); }}
-                  className="relative flex items-center gap-1.5 rounded-xl border border-amber-500/45 bg-[#17150d] px-3 py-2 text-xs font-semibold text-amber-100 hover:border-amber-400 hover:bg-[#211c10] whitespace-nowrap"
+                  className="relative flex items-center gap-1.5 rounded-sm border border-[#C8A96E]/45 bg-[#17140d]/95 px-3 py-2 text-xs font-semibold text-amber-100 hover:border-[#f2d492] whitespace-nowrap"
                 >
-                  <ScrollText className="h-4 w-4 text-amber-300" />
+                  <ScrollText className="h-4 w-4 text-[#e5c98b]" />
                   Misi Harian
                   {hasClaimableDaily && (
                     <span
                       aria-label="Hadiah Misi Harian siap diklaim"
-                      className="absolute -top-1 -right-1 flex h-3 w-3"
+                      className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-rose-300/70 bg-rose-600 px-1 font-mono-num text-[9px] font-black text-white"
                     >
-                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
-                      <span className="relative inline-flex h-3 w-3 rounded-full border border-[#0c101a] bg-rose-500" />
+                      !
                     </span>
                   )}
                 </button>
@@ -470,7 +603,7 @@ export function LobbyHud({
                 <button
                   type="button"
                   onClick={() => { soundEngine.playSfx('click'); onOpenRoom(); }}
-                  className="flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-stone-950 hover:bg-amber-400 whitespace-nowrap"
+                  className="flex items-center gap-1.5 rounded-sm border border-[#f2d492]/75 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] px-3.5 py-2 text-xs font-extrabold text-stone-950 shadow-[0_0_18px_rgba(200,169,110,0.35)] hover:brightness-110 whitespace-nowrap"
                 >
                   <Swords className="h-4 w-4" />
                   {currentRoom
@@ -490,10 +623,11 @@ export function LobbyHud({
               onPointerDown={(e) => fireAction(e, onToggleLock)}
               className={`flex h-10 w-10 items-center justify-center rounded-full border text-xs font-bold transition ${
                 hud.lockedTarget
-                  ? 'border-rose-400 bg-rose-600 text-white shadow-[0_0_14px_rgba(239,68,68,0.5)]'
-                  : 'border-stone-600 bg-[#0d121d]/92 text-stone-200'
+                  ? 'border-rose-400 bg-rose-700/90 text-white shadow-[0_0_14px_rgba(239,68,68,0.5)]'
+                  : 'df-glass text-stone-200 hover:border-[#e5c98b]'
               }`}
               title="Lock-On Target (Tab)"
+              aria-label="Lock-On Target"
             >
               <Crosshair className="h-4 w-4" />
             </button>
@@ -504,30 +638,34 @@ export function LobbyHud({
                 const pct = Math.max(0, Math.min(1, cd / Math.max(0.1, sk.cooldown)));
                 const disabled = cd > 0 || hud.mp < sk.mpCost;
                 return (
-                  <button
-                    key={sk.key}
-                    type="button"
-                    disabled={disabled}
-                    onPointerDown={(e) => {
-                      if (disabled) return;
-                      fireAction(e, () => onSkill(sk.key), false);
-                    }}
-                    className="relative flex h-12 w-12 flex-col items-center justify-center overflow-hidden rounded-full border border-amber-400/65 bg-[#121726]/94 text-stone-100 hover:border-amber-300 disabled:opacity-60 transition"
-                    title={`${sk.name} (${sk.element})`}
-                  >
-                    <Sparkles className="h-3 w-3 text-amber-300" />
-                    <span className="font-mono-num text-[11px] font-bold">{sk.key}</span>
-                    {cd > 0 && (
-                      <span
-                        style={{
-                          background: `conic-gradient(from 0deg, rgba(6, 9, 16, 0.88) ${pct * 360}deg, rgba(6, 9, 16, 0.16) ${pct * 360}deg)`,
-                        }}
-                        className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[10px] font-extrabold text-amber-200"
-                      >
-                        {cd.toFixed(1)}s
-                      </span>
-                    )}
-                  </button>
+                  <div key={sk.key} className="flex flex-col items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onPointerDown={(e) => {
+                        if (disabled) return;
+                        fireAction(e, () => onSkill(sk.key), false);
+                      }}
+                      className="df-glass relative flex h-12 w-12 flex-col items-center justify-center overflow-hidden rounded-full text-stone-100 hover:border-[#f2d492] disabled:opacity-60 transition"
+                      title={`${sk.name} (${sk.element})`}
+                    >
+                      <SkillEmblem slot={sk.key} element={sk.element} className="h-4 w-4" />
+                      <span className="font-mono-num text-[9px] font-bold text-[#e5c98b]">{sk.key}</span>
+                      {cd > 0 && (
+                        <span
+                          style={{
+                            background: `conic-gradient(from 0deg, rgba(6, 9, 16, 0.88) ${pct * 360}deg, rgba(6, 9, 16, 0.16) ${pct * 360}deg)`,
+                          }}
+                          className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[10px] font-extrabold text-amber-200"
+                        >
+                          {cd.toFixed(1)}s
+                        </span>
+                      )}
+                    </button>
+                    <span className="max-w-[54px] truncate rounded-sm bg-[#090b12]/80 px-1 text-[9px] font-semibold text-stone-200">
+                      {sk.name}
+                    </span>
+                  </div>
                 );
               })}
             </div>
@@ -544,10 +682,11 @@ export function LobbyHud({
                       if (dashCd > 0) return;
                       fireAction(e, onDash, false);
                     }}
-                    className="relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-sky-400/65 bg-sky-950/85 text-xs font-bold text-sky-200 hover:bg-sky-900 disabled:opacity-60"
+                    className="df-glass relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border-sky-400/65 bg-sky-950/75 text-sky-100 hover:border-sky-300 disabled:opacity-60"
                     title="Dash (Space)"
+                    aria-label="Dash"
                   >
-                    <Shield className="h-4 w-4" />
+                    <DashRollEmblem className="h-5 w-5" />
                     {dashCd > 0 && (
                       <span
                         style={{
@@ -561,17 +700,41 @@ export function LobbyHud({
                   </button>
                 );
               })()}
-              <button
-                type="button"
-                onPointerDown={(e) => fireAction(e, onAttack, false)}
-                style={{ borderColor: activeElem.cssHex }}
-                className="flex h-15 w-15 flex-col items-center justify-center rounded-full border-2 bg-amber-500 text-xs font-extrabold text-stone-950 shadow-xl active:scale-95"
-              >
-                <span>SERANG</span>
-                <span className="font-mono-num text-[9px] font-bold text-stone-900/80">
-                  Hit {hud.comboStep}/3
-                </span>
-              </button>
+
+              <div className="relative flex items-center justify-center">
+                <svg
+                  width="68"
+                  height="68"
+                  viewBox="0 0 68 68"
+                  className="pointer-events-none absolute -inset-1 -rotate-90"
+                  aria-hidden="true"
+                >
+                  <circle cx="34" cy="34" r="30" fill="none" stroke="rgba(200, 169, 110, 0.25)" strokeWidth="2.5" />
+                  <circle
+                    cx="34"
+                    cy="34"
+                    r="30"
+                    fill="none"
+                    stroke={activeElem.cssHex}
+                    strokeWidth="3"
+                    strokeDasharray={comboCircumference}
+                    strokeDashoffset={comboDashOffset}
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <button
+                  type="button"
+                  onPointerDown={(e) => fireAction(e, onAttack, false)}
+                  style={{ borderColor: activeElem.cssHex }}
+                  className="relative flex h-[60px] w-[60px] flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] text-stone-950 shadow-xl active:scale-95"
+                >
+                  <SwordEmblem className="h-5 w-5" />
+                  <span className="font-display text-[9px] font-extrabold leading-none">SERANG</span>
+                  <span className="font-mono-num text-[8px] font-black text-stone-950/90 mt-0.5">
+                    {hud.comboStep}/3
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         )}

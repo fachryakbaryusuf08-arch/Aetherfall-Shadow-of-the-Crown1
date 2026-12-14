@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MAP_DEFINITIONS } from '../data/gameData';
-import { createPbrTextureSet } from './textures';
+import { createPbrTextureSet, getSoftGlowParticleTexture } from './textures';
 
 export interface ObstacleCollider {
   x: number;
@@ -72,9 +72,11 @@ function addAmbientParticles(
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const mat = new THREE.PointsMaterial({
     color: colorHex,
-    size,
+    map: getSoftGlowParticleTexture(),
+    size: size * 1.9,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.86,
+    blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const pts = new THREE.Points(geo, mat);
@@ -134,7 +136,8 @@ function buildCathedralRuinedArch(
   stoneMat: THREE.Material,
   trimMat: THREE.Material,
   glassColorHex: number,
-  ruined = true
+  ruined = true,
+  stainedGlassMats?: THREE.MeshPhysicalMaterial[]
 ) {
   const arch = new THREE.Group();
   arch.position.set(x, 0, z);
@@ -164,13 +167,14 @@ function buildCathedralRuinedArch(
   const shardMat = new THREE.MeshPhysicalMaterial({
     color: glassColorHex,
     emissive: new THREE.Color(glassColorHex),
-    emissiveIntensity: 0.42,
-    roughness: 0.15,
-    metalness: 0.1,
+    emissiveIntensity: 0.55,
+    roughness: 0.14,
+    metalness: 0.12,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.64,
     side: THREE.DoubleSide,
   });
+  if (stainedGlassMats) stainedGlassMats.push(shardMat);
 
   const shardCount = ruined ? 5 : 8;
   for (let i = 0; i < shardCount; i++) {
@@ -503,6 +507,7 @@ export function buildLobbyEnvironment(
   });
 
   const dustMotes = addAmbientParticles(envGroup, 160, 24, 7, 0xfde68a, 0.095);
+  const lobbyEmbers = addAmbientParticles(envGroup, 80, 14, 6, 0xfb923c, 0.11);
 
   // Practice Arena Ring on right courtyard flank for the 2 Training Dummies
   const trainingRing = new THREE.Mesh(
@@ -528,6 +533,15 @@ export function buildLobbyEnvironment(
       altarRing.rotation.x = elapsed * 0.65;
       altarRing.rotation.y = elapsed * 0.45;
       dustMotes.rotation.y += dt * 0.04;
+
+      const emberPos = lobbyEmbers.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < emberPos.count; i++) {
+        let y = emberPos.getY(i) + dt * 0.85;
+        if (y > 6.5) y = 0.4;
+        emberPos.setY(i, y);
+      }
+      emberPos.needsUpdate = true;
+      lobbyEmbers.rotation.y -= dt * 0.06;
 
       floatingCitadels.forEach((isl, idx) => {
         isl.position.y += Math.sin(elapsed * 0.65 + idx * 1.7) * 0.008;
@@ -597,6 +611,9 @@ export function buildBattleMapEnvironment(
       bumpMap: groundPbr.bumpMap,
       bumpScale: 0.06,
       roughnessMap: groundPbr.roughnessMap,
+      emissiveMap: groundPbr.emissiveMap,
+      emissive: new THREE.Color(mapId === 5 ? 0xff4500 : mapId === 2 ? 0x0ea5e9 : 0x000000),
+      emissiveIntensity: mapId === 5 ? 1.55 : mapId === 2 ? 0.65 : 0,
       roughness: 0.9,
       metalness: mapId === 2 || mapId === 5 ? 0.22 : 0.05,
     })
@@ -625,6 +642,7 @@ export function buildBattleMapEnvironment(
   const poisonZones: { x: number; z: number; radius: number }[] = [];
   const poisonMeshes: THREE.Mesh[] = [];
   const colliders: ObstacleCollider[] = [];
+  const stainedGlassMats: THREE.MeshPhysicalMaterial[] = [];
   let lightningLight: THREE.PointLight | null = null;
   let ambientMotes: THREE.Points | null = null;
 
@@ -759,7 +777,7 @@ export function buildBattleMapEnvironment(
     });
     ambientMotes = addAmbientParticles(envGroup, 220, 48, 7, 0xf43f5e, 0.11);
   } else if (mapId === 5) {
-    // Obsidian Cathedral: Grand 52m gothic cathedral nave, broken stained glass, floating citadels & rising embers!
+    // Obsidian Cathedral: Grand 52m gothic cathedral nave, broken stained glass flashing in storm lightning, floating citadels & rising embers!
     const obsMat = new THREE.MeshStandardMaterial({
       map: stonePbr.map,
       bumpMap: stonePbr.bumpMap,
@@ -768,28 +786,39 @@ export function buildBattleMapEnvironment(
       roughness: 0.42,
       metalness: 0.62,
     });
-    const goldTrim = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.32, metalness: 0.8 });
+    const goldTrim = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.28, metalness: 0.85 });
     for (let i = 0; i < 18; i++) {
       const a = (i / 18) * Math.PI * 2;
       const px = Math.cos(a) * 51;
       const pz = Math.sin(a) * 51;
-      buildCathedralRuinedArch(envGroup, px, pz, -a + Math.PI / 2, obsMat, goldTrim, 0xef4444, true);
+      buildCathedralRuinedArch(
+        envGroup,
+        px,
+        pz,
+        -a + Math.PI / 2,
+        obsMat,
+        goldTrim,
+        i % 2 === 0 ? 0xef4444 : 0xa855f7,
+        true,
+        stainedGlassMats
+      );
       colliders.push({ x: px, z: pz, radius: 2.2, height: 10 });
 
       if (i % 2 === 0) {
-        addTorch(envGroup, Math.cos(a) * 46, 2.5, Math.sin(a) * 46, 0xef4444, !isSoftwareGl && i < 6, flames, lights);
+        addTorch(envGroup, Math.cos(a) * 46, 2.5, Math.sin(a) * 46, 0xfb923c, !isSoftwareGl && i < 8, flames, lights);
       }
     }
     [[-21, 10], [21, 10], [-21, -15], [21, -15]].forEach(([px, pz]) => {
       buildCarvedPillar(envGroup, px, pz, 7.6, 0.78, obsMat, goldTrim);
       colliders.push({ x: px, z: pz, radius: 1.3, height: 8 });
+      addTorch(envGroup, px + (px < 0 ? 1.5 : -1.5), 2.4, pz, 0xef4444, false, flames, lights);
     });
     floatingCitadels.push(addFloatingGothicCitadel(envGroup, -62, 23, -64, 1.8, obsMat, 0xef4444));
     floatingCitadels.push(addFloatingGothicCitadel(envGroup, 60, 26, -60, 1.9, obsMat, 0xa855f7));
-    lightningLight = new THREE.PointLight(0xc084fc, 0, 180, 1.0);
-    lightningLight.position.set(0, 34, 0);
+    lightningLight = new THREE.PointLight(0xc084fc, 0, 190, 1.0);
+    lightningLight.position.set(0, 36, -15);
     envGroup.add(lightningLight);
-    ambientMotes = addAmbientParticles(envGroup, 300, 48, 12, 0xfb923c, 0.12);
+    ambientMotes = addAmbientParticles(envGroup, 360, 48, 12, 0xfb923c, 0.13);
   }
 
   return {
@@ -817,8 +846,8 @@ export function buildBattleMapEnvironment(
         if (mapId === 5) {
           const pos = ambientMotes.geometry.attributes.position as THREE.BufferAttribute;
           for (let i = 0; i < pos.count; i++) {
-            let y = pos.getY(i) + dt * 1.35;
-            if (y > 11) y = 0.4;
+            let y = pos.getY(i) + dt * 1.55;
+            if (y > 12) y = 0.4;
             pos.setY(i, y);
           }
           pos.needsUpdate = true;
@@ -826,7 +855,11 @@ export function buildBattleMapEnvironment(
       }
       if (lightningLight) {
         const pulse = Math.sin(elapsed * 1.7) * Math.sin(elapsed * 7.3);
-        lightningLight.intensity = pulse > 0.92 ? 15 : 0;
+        const isFlashing = pulse > 0.88;
+        lightningLight.intensity = isFlashing ? 18 : 0;
+        for (const gm of stainedGlassMats) {
+          gm.emissiveIntensity = isFlashing ? 2.6 : 0.55;
+        }
       }
     },
     dispose: () => {

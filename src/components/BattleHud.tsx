@@ -4,13 +4,16 @@ import {
   Minimize2,
   Settings,
   Crosshair,
-  Shield,
-  Sparkles,
   LogOut,
   Heart,
   CloudCheck,
   CloudUpload,
   Zap,
+  Flame,
+  Snowflake,
+  Coins,
+  Ticket,
+  Gem,
 } from 'lucide-react';
 import {
   CLASS_DEFINITIONS,
@@ -18,10 +21,20 @@ import {
   ELEMENT_META,
   MAP_DEFINITIONS,
   computePlayerCombatStats,
+  expForNextLevel,
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
 import type { EngineHudSnapshot } from '../game/AetherfallEngine';
-import type { CloudSyncStatus, Difficulty, PlayerProfile, RoomPlayerState } from '../types/game';
+import type { CloudSyncStatus, Difficulty, PlayerProfile, QuickChatMessage, RoomPlayerState } from '../types/game';
+import {
+  ClassEmblem,
+  DashRollEmblem,
+  PotionVialEmblem,
+  SkillEmblem,
+  SwordEmblem,
+} from './FantasyIcons';
+import { MinimapRadar } from './MinimapRadar';
+import { QuickChatWidget } from './QuickChatWidget';
 
 interface BattleHudProps {
   profile: PlayerProfile;
@@ -31,6 +44,8 @@ interface BattleHudProps {
   roomPlayers: RoomPlayerState[];
   cloudStatus: CloudSyncStatus;
   isFullscreen: boolean;
+  quickChatMessages: QuickChatMessage[];
+  onSendQuickChat: (text: string) => void;
   onToggleFullscreen: () => void;
   onOpenSettings: () => void;
   onExitToLobby: () => void;
@@ -54,6 +69,8 @@ export function BattleHud({
   roomPlayers,
   cloudStatus,
   isFullscreen,
+  quickChatMessages,
+  onSendQuickChat,
   onToggleFullscreen,
   onOpenSettings,
   onExitToLobby,
@@ -175,10 +192,9 @@ export function BattleHud({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // Synthetic or inactive pointerId may reject setPointerCapture; window listeners handle fallback.
+      // Window listeners handle fallback.
     }
 
-    // Dynamic Floating Joystick spawns outer ring directly at exact finger coordinates (startX, startY)
     const rect = zone.getBoundingClientRect();
     const startX = e.clientX - rect.left;
     const startY = e.clientY - rect.top;
@@ -202,7 +218,7 @@ export function BattleHud({
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
     } catch {
-      // Ignore if capture was never active or already released.
+      // ignore
     }
     resetJoystick();
   };
@@ -216,10 +232,22 @@ export function BattleHud({
 
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const mpPct = Math.max(0, Math.min(100, (hud.mp / Math.max(1, hud.maxMp)) * 100));
+  const nextExp = expForNextLevel(profile.level);
+  const expPct = Math.max(0, Math.min(100, (profile.exp / Math.max(1, nextExp)) * 100));
   const isLowHp = !hud.isDowned && hud.hp > 0 && hpPct < 30;
 
+  const bossHpPct = hud.bossInfo
+    ? Math.max(0, Math.min(100, Math.round((hud.bossInfo.hp / Math.max(1, hud.bossInfo.maxHp)) * 100)))
+    : 0;
+  const bossStunPct = hud.bossInfo
+    ? Math.max(0, Math.min(100, (hud.bossInfo.stunGauge / Math.max(1, hud.bossInfo.maxStunGauge)) * 100))
+    : 0;
+
+  const comboCircumference = 2 * Math.PI * 33;
+  const comboDashOffset = comboCircumference * (1 - hud.comboStep / 3);
+
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3.5">
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3">
       {/* Low-HP Pulsing Crimson Screen Vignette (<30% Max HP) */}
       <div
         aria-hidden="true"
@@ -232,7 +260,7 @@ export function BattleHud({
         }`}
       />
 
-      {/* Floating Damage Numbers */}
+      {/* Rich Floating Damage Numbers */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden z-10">
         {hud.floatingDamages.map((fd) => (
           <div
@@ -240,17 +268,38 @@ export function BattleHud({
             style={{ left: fd.screenX, top: fd.screenY }}
             className="absolute -translate-x-1/2 flex flex-col items-center pointer-events-none"
           >
-            {fd.isWeakness && (
-              <span className="mb-0.5 rounded bg-amber-950/90 border border-amber-400/70 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-amber-200 uppercase drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)] whitespace-nowrap">
-                WEAKNESS!
+            {fd.kind === 'crit' && (
+              <div className="mb-0.5 flex items-center gap-1 whitespace-nowrap">
+                <span className="rounded-sm bg-amber-950/92 border border-[#C8A96E] px-1.5 py-0.5 text-[9px] font-black tracking-widest text-amber-200 uppercase shadow">
+                  CRITICAL!
+                </span>
+                {fd.element && (
+                  <span
+                    className={`rounded-sm border px-1 py-0.5 text-[9px] font-black uppercase ${
+                      ELEMENT_META[fd.element].border
+                    } ${ELEMENT_META[fd.element].bg} ${ELEMENT_META[fd.element].text}`}
+                  >
+                    [{fd.element.toUpperCase()}]
+                  </span>
+                )}
+              </div>
+            )}
+            {fd.kind !== 'crit' && fd.isWeakness && (
+              <span className="mb-0.5 rounded-sm bg-amber-950/90 border border-[#C8A96E]/80 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-amber-200 uppercase whitespace-nowrap">
+                WEAKNESS{fd.element ? ` · ${fd.element.toUpperCase()}` : ''}
+              </span>
+            )}
+            {fd.kind === 'burn' && (
+              <span className="text-[9px] font-black tracking-widest text-orange-300 uppercase drop-shadow">
+                BURN
               </span>
             )}
             <div
               className={`font-mono-num font-extrabold drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] whitespace-nowrap flex items-center gap-0.5 ${
                 fd.kind === 'crit'
-                  ? 'text-2xl text-amber-300 animate-float-crit drop-shadow-[0_0_10px_rgba(251,146,60,0.85)]'
+                  ? 'text-2xl text-amber-300 animate-float-crit drop-shadow-[0_0_12px_rgba(251,191,36,0.9)]'
                   : fd.kind === 'heal'
-                  ? 'text-base text-emerald-300 animate-float-damage drop-shadow-[0_0_8px_rgba(52,211,153,0.7)]'
+                  ? 'text-base text-emerald-300 animate-float-damage drop-shadow-[0_0_8px_rgba(52,211,153,0.75)]'
                   : fd.kind === 'playerHit'
                   ? 'text-base text-rose-400 animate-float-damage'
                   : fd.kind === 'burn'
@@ -269,54 +318,93 @@ export function BattleHud({
         ))}
       </div>
 
-      {/* Top Row */}
-      <div className="flex items-start justify-between gap-4">
-        {/* Top-Left: Player Bars + Squad */}
-        <div className="space-y-2">
-          <div className="rounded-xl border border-stone-700/80 bg-[#0b0e17]/90 px-3.5 py-2.5 min-w-[250px]">
-            <div className="flex items-center justify-between gap-2 text-xs mb-1">
-              <span className="font-bold text-stone-100">
-                {profile.display_name} · <span className="text-amber-300">{profile.active_class}</span>
-              </span>
-              <span className="font-mono-num text-stone-300">
-                Lv.{profile.level} · <span className="text-amber-200">GS {stats.gearScore}</span>
+      {/* Top Row: Character Card & Squad (Left) · Boss Bar & Stage (Center) · Resources & Radar (Right) */}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2 lg:gap-3">
+        {/* Top-Left: Octagonal Portrait + Status Bars + Squad */}
+        <div className="space-y-1.5 shrink-0">
+          <div className="df-glass rounded-sm px-2.5 lg:px-3 py-1.5 lg:py-2 flex items-center gap-2 lg:gap-2.5 min-w-[215px] lg:min-w-[265px]">
+            {/* Octagonal Gold-Framed Portrait + Level Badge */}
+            <div className="relative shrink-0">
+              <div className="df-octa-frame bg-gradient-to-br from-[#f2d492] via-[#C8A96E] to-[#7c5c28] p-[2px]">
+                <img
+                  src={profile.avatar_url}
+                  alt={profile.display_name}
+                  referrerPolicy="no-referrer"
+                  className="df-octa-frame h-10 w-10 lg:h-12 lg:w-12 object-cover bg-stone-950"
+                />
+              </div>
+              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-sm border border-[#C8A96E] bg-[#0b0d14] px-1.5 py-[1px] font-mono-num text-[9px] font-extrabold text-[#f2d492] shadow">
+                Lv.{profile.level}
               </span>
             </div>
 
-            <div className="space-y-1.5">
-              <div>
-                <div className="flex justify-between text-[10px] font-mono-num text-stone-300 mb-0.5">
-                  <span>HP</span>
-                  <span>{hud.hp} / {hud.maxHp}</span>
+            <div className="flex-1 min-w-[145px] lg:min-w-[175px]">
+              <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                <span className="font-bold text-stone-100 truncate max-w-[140px]">
+                  {profile.display_name} <span className="text-[#C8A96E]">· {profile.active_class}</span>
+                </span>
+                <span className="font-mono-num text-[11px] font-bold text-[#e5c98b]">
+                  GS {stats.gearScore}
+                </span>
+              </div>
+
+              {/* HP Bar */}
+              <div className="mb-1">
+                <div className="flex justify-between text-[10px] font-mono-num text-stone-200 leading-none mb-0.5">
+                  <span className="text-rose-300 font-bold">HP</span>
+                  <span>
+                    {hud.hp.toLocaleString()} / {hud.maxHp.toLocaleString()}
+                  </span>
                 </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-stone-800">
-                  <div className="h-full bg-rose-500 transition-all" style={{ width: `${hpPct}%` }} />
+                <div className="h-2 w-full overflow-hidden rounded-[2px] border border-rose-950/90 bg-stone-950/90">
+                  <div
+                    className="h-full bg-gradient-to-r from-red-700 via-rose-500 to-red-400 transition-all"
+                    style={{ width: `${hpPct}%` }}
+                  />
                 </div>
               </div>
 
-              <div>
-                <div className="flex justify-between text-[10px] font-mono-num text-stone-300 mb-0.5">
-                  <span>MP</span>
-                  <span>{hud.mp} / {hud.maxMp}</span>
+              {/* MP Bar */}
+              <div className="mb-1">
+                <div className="flex justify-between text-[10px] font-mono-num text-stone-200 leading-none mb-0.5">
+                  <span className="text-sky-300 font-bold">MP</span>
+                  <span>
+                    {hud.mp} / {hud.maxMp}
+                  </span>
                 </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-stone-800">
-                  <div className="h-full bg-sky-500 transition-all" style={{ width: `${mpPct}%` }} />
+                <div className="h-1.5 w-full overflow-hidden rounded-[2px] border border-sky-950/90 bg-stone-950/90">
+                  <div
+                    className="h-full bg-gradient-to-r from-blue-700 via-sky-500 to-cyan-400 transition-all"
+                    style={{ width: `${mpPct}%` }}
+                  />
                 </div>
               </div>
+
+              {/* EXP Thin Gold Bar */}
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono-num text-[9px] font-bold text-[#C8A96E]">EXP</span>
+                <div className="h-1 flex-1 overflow-hidden rounded-[1px] bg-stone-900">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-600 to-yellow-300 transition-all"
+                    style={{ width: `${expPct}%` }}
+                  />
+                </div>
+              </div>
+
+              {(hud.shieldRemaining > 0 || hud.buffRemaining > 0) && (
+                <div className="mt-1 flex gap-2 text-[9px] font-bold uppercase tracking-wide">
+                  {hud.shieldRemaining > 0 && (
+                    <span className="text-sky-300">Tameng {hud.shieldRemaining.toFixed(0)}s</span>
+                  )}
+                  {hud.buffRemaining > 0 && (
+                    <span className="text-amber-300">Buff +35% {hud.buffRemaining.toFixed(0)}s</span>
+                  )}
+                </div>
+              )}
             </div>
-
-            {(hud.shieldRemaining > 0 || hud.buffRemaining > 0) && (
-              <div className="mt-1.5 flex gap-2 text-[10px] font-semibold">
-                {hud.shieldRemaining > 0 && (
-                  <span className="text-sky-300">Tameng Aegis ({hud.shieldRemaining.toFixed(0)}s)</span>
-                )}
-                {hud.buffRemaining > 0 && (
-                  <span className="text-amber-300">Buff Serangan +35% ({hud.buffRemaining.toFixed(0)}s)</span>
-                )}
-              </div>
-            )}
           </div>
 
+          {/* Squadmate Status Mini-List */}
           {roomPlayers.length > 1 && (
             <div className="space-y-1">
               {roomPlayers
@@ -326,15 +414,18 @@ export function BattleHud({
                   return (
                     <div
                       key={rp.username}
-                      className="rounded-lg border border-stone-800 bg-[#0b0e17]/88 px-2.5 py-1.5 text-[11px] w-[195px]"
+                      className="df-glass rounded-sm px-2.5 py-1.5 text-[11px] w-[205px]"
                     >
-                      <div className="flex justify-between">
-                        <span className="font-semibold text-stone-200 truncate">{rp.display_name}</span>
-                        <span className={rp.is_downed ? 'text-rose-400 font-bold' : 'text-stone-400'}>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <ClassEmblem classType={rp.active_class} className="h-3.5 w-3.5 shrink-0" />
+                          <span className="font-semibold text-stone-100 truncate">{rp.display_name}</span>
+                        </div>
+                        <span className={rp.is_downed ? 'text-rose-400 font-bold text-[10px]' : 'text-[#C8A96E] text-[10px]'}>
                           {rp.is_downed ? 'DOWN' : rp.active_class}
                         </span>
                       </div>
-                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-stone-800">
+                      <div className="mt-1 h-1.5 overflow-hidden rounded-[1px] bg-stone-900">
                         <div
                           className={`h-full ${rp.is_downed ? 'bg-rose-600' : 'bg-emerald-500'}`}
                           style={{ width: `${pct}%` }}
@@ -347,83 +438,106 @@ export function BattleHud({
           )}
         </div>
 
-        {/* Top-Center: Map Wave & Boss / Locked Target Bar */}
-        <div className="flex flex-col items-center gap-2">
-          <div className="rounded-xl border border-stone-700/80 bg-[#0b0e17]/90 px-4 py-1.5 text-center">
-            <div className="font-display text-xs font-bold text-amber-300">
-              {mapDef.name} · {difficulty}
-            </div>
-            <div className="text-[11px] text-stone-300 font-mono-num">
-              {hud.waveText} · Musuh Tersisa: {hud.monstersAlive}
-            </div>
-          </div>
-
+        {/* Top-Center: Grand Boss Bar + Stun Gauge + Stage/Wave Subtitle */}
+        <div className="flex flex-col items-center gap-1.5 min-w-0 justify-self-center w-full max-w-[470px]">
           {hud.bossInfo && (
             <div
-              className={`w-[360px] max-w-[44vw] rounded-xl border px-3.5 py-2 transition ${
-                hud.bossInfo.enraged
-                  ? 'border-red-500 bg-[#23090f]/95 shadow-[0_0_24px_rgba(239,68,68,0.45)]'
-                  : 'border-rose-500/50 bg-[#120b12]/92'
+              className={`df-glass-boss w-full rounded-sm px-2.5 lg:px-3.5 py-1.5 lg:py-2 transition ${
+                hud.bossInfo.enraged ? 'border-red-400 shadow-[0_0_28px_rgba(220,38,38,0.5)]' : ''
               }`}
             >
-              <div className="flex items-center justify-between gap-2 text-xs mb-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="font-display font-bold text-rose-300 truncate">{hud.bossInfo.name}</span>
-                  {hud.bossInfo.enraged && (
-                    <span className="rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-white uppercase animate-pulse whitespace-nowrap">
-                      ENRAGED
-                    </span>
-                  )}
-                  {hud.bossInfo.weaknessElement && (
-                    <span
-                      className={`rounded border px-1.5 py-0.5 text-[9px] font-bold whitespace-nowrap ${
-                        ELEMENT_META[hud.bossInfo.weaknessElement].border
-                      } ${ELEMENT_META[hud.bossInfo.weaknessElement].bg} ${
-                        ELEMENT_META[hud.bossInfo.weaknessElement].text
-                      }`}
-                    >
-                      Lemah: {hud.bossInfo.weaknessElement}
-                    </span>
-                  )}
-                </div>
-                <span className="font-mono-num text-[11px] text-stone-300 shrink-0">
-                  {hud.bossInfo.hp.toLocaleString()} / {hud.bossInfo.maxHp.toLocaleString()}
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] lg:text-xs mb-1">
+                <span className="font-display font-extrabold tracking-wide text-amber-100 leading-tight">
+                  {hud.bossInfo.name.toUpperCase()}
+                  {hud.bossInfo.enraged ? ' [FASE 2 - ENRAGED]' : ''}
+                </span>
+                <span className="font-mono-num text-[10px] lg:text-[11px] font-bold text-rose-200 shrink-0">
+                  {hud.bossInfo.hp.toLocaleString()} / {hud.bossInfo.maxHp.toLocaleString()} HP ({bossHpPct}%)
                 </span>
               </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-stone-900">
+
+              {/* Boss HP Bar */}
+              <div className="h-2.5 w-full overflow-hidden rounded-[2px] border border-red-950 bg-stone-950">
                 <div
                   className={`h-full transition-all ${
                     hud.bossInfo.enraged
-                      ? 'bg-gradient-to-r from-red-600 via-rose-500 to-amber-400'
-                      : 'bg-gradient-to-r from-rose-700 to-amber-500'
+                      ? 'bg-gradient-to-r from-red-700 via-rose-500 to-amber-400'
+                      : 'bg-gradient-to-r from-rose-800 via-red-600 to-amber-500'
                   }`}
-                  style={{ width: `${(hud.bossInfo.hp / Math.max(1, hud.bossInfo.maxHp)) * 100}%` }}
+                  style={{ width: `${bossHpPct}%` }}
                 />
+              </div>
+
+              {/* Thin Yellow Stun Gauge directly beneath Boss HP */}
+              <div className="mt-1 flex items-center gap-2">
+                <div className="h-1 flex-1 overflow-hidden rounded-[1px] bg-stone-950">
+                  <div
+                    className="h-full bg-gradient-to-r from-yellow-600 to-amber-300 transition-all"
+                    style={{ width: `${bossStunPct}%` }}
+                  />
+                </div>
+                <span className="font-mono-num text-[9px] font-bold text-amber-300 shrink-0">
+                  STUN {Math.round(bossStunPct)}%
+                </span>
+              </div>
+
+              {/* Boss Debuffs & Elemental Vulnerability Badges */}
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {hud.bossInfo.weaknessElement && (
+                  <span
+                    className={`rounded-sm border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide whitespace-nowrap ${
+                      ELEMENT_META[hud.bossInfo.weaknessElement].border
+                    } ${ELEMENT_META[hud.bossInfo.weaknessElement].bg} ${
+                      ELEMENT_META[hud.bossInfo.weaknessElement].text
+                    }`}
+                  >
+                    {hud.bossInfo.weaknessElement} Vulnerability
+                  </span>
+                )}
+                {hud.bossInfo.burnActive && (
+                  <span className="flex items-center gap-0.5 rounded-sm border border-orange-500/60 bg-orange-950/80 px-1.5 py-0.5 text-[9px] font-bold text-orange-300">
+                    <Flame className="h-2.5 w-2.5" /> Burn
+                  </span>
+                )}
+                {hud.bossInfo.chillActive && (
+                  <span className="flex items-center gap-0.5 rounded-sm border border-sky-500/60 bg-sky-950/80 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                    <Snowflake className="h-2.5 w-2.5" /> Chill
+                  </span>
+                )}
               </div>
             </div>
           )}
 
+          {/* Location & Wave Status Bar */}
+          <div className="df-glass rounded-sm px-3.5 py-1 text-center">
+            <div className="font-display text-[11px] font-bold tracking-wider text-[#e5c98b] uppercase">
+              {mapDef.name} · {difficulty} <span className="text-stone-500">|</span>{' '}
+              <span className="text-stone-100">{hud.waveText}</span>
+              <span className="text-stone-400 font-sans font-medium"> · Musuh: {hud.monstersAlive}</span>
+            </div>
+          </div>
+
           {!hud.bossInfo && hud.lockedTarget && (
-            <div className="w-[260px] rounded-lg border border-amber-500/40 bg-[#0b0e17]/90 px-3 py-1.5">
+            <div className="df-glass w-[270px] rounded-sm px-3 py-1.5">
               <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-semibold text-amber-200 truncate">{hud.lockedTarget.name}</span>
                   {hud.lockedTarget.burnActive && (
-                    <span className="rounded bg-orange-950/90 border border-orange-500/50 px-1 text-[9px] font-bold text-orange-300">
+                    <span className="rounded-sm bg-orange-950/90 border border-orange-500/50 px-1 text-[9px] font-bold text-orange-300">
                       Burn
                     </span>
                   )}
                   {hud.lockedTarget.chillActive && (
-                    <span className="rounded bg-sky-950/90 border border-sky-500/50 px-1 text-[9px] font-bold text-sky-300">
+                    <span className="rounded-sm bg-sky-950/90 border border-sky-500/50 px-1 text-[9px] font-bold text-sky-300">
                       Chill
                     </span>
                   )}
                 </div>
                 <span className="font-mono-num text-stone-300 shrink-0">
-                  {hud.lockedTarget.hp}/{hud.lockedTarget.maxHp}
+                  {hud.lockedTarget.hp.toLocaleString()}/{hud.lockedTarget.maxHp.toLocaleString()}
                 </span>
               </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-stone-800">
+              <div className="h-1.5 overflow-hidden rounded-[1px] bg-stone-900">
                 <div
                   className="h-full bg-amber-400"
                   style={{ width: `${(hud.lockedTarget.hp / Math.max(1, hud.lockedTarget.maxHp)) * 100}%` }}
@@ -433,64 +547,89 @@ export function BattleHud({
           )}
         </div>
 
-        {/* Top-Right: Gold, Tickets, Crystals, Cloud Sync, Lock Camera, Settings, Fullscreen, Exit */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <div className="hidden md:flex items-center gap-2.5 rounded-xl border border-stone-700 bg-[#0b0e17]/90 px-3 py-2 text-xs font-mono-num">
-            <span className="text-amber-300 font-bold">{profile.gold.toLocaleString()} G</span>
-            <span className="text-stone-600">·</span>
-            <span className="text-purple-300 font-bold">{profile.summon_tickets} Tiket</span>
-            <span className="text-stone-600">·</span>
-            <span className="text-cyan-300 font-bold">{profile.meta.crystals} Kristal</span>
-            <span className="text-stone-600">·</span>
-            <span className="flex items-center gap-1 font-sans text-stone-300">
-              {cloudStatus === 'syncing' ? (
-                <CloudUpload className="h-3.5 w-3.5 text-amber-300" />
-              ) : (
-                <CloudCheck className="h-3.5 w-3.5 text-emerald-400" />
-              )}
-              <span className="hidden lg:inline">{cloudStatus === 'syncing' ? 'Syncing' : 'Cloud Synced'}</span>
-            </span>
+        {/* Top-Right: Resources, Static Cloud Sync, Controls + Circular Minimap Radar */}
+        <div className="pointer-events-auto flex items-start gap-2 shrink-0 justify-self-end">
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="hidden lg:flex items-center gap-2.5 df-glass rounded-sm px-3 py-1.5 text-xs font-mono-num">
+              <span className="flex items-center gap-1 text-amber-300 font-bold">
+                <Coins className="h-3.5 w-3.5 text-[#C8A96E]" />
+                {profile.gold.toLocaleString()}
+              </span>
+              <span className="text-stone-600">·</span>
+              <span className="flex items-center gap-1 text-purple-300 font-bold">
+                <Ticket className="h-3.5 w-3.5 text-purple-400" />
+                {profile.summon_tickets}
+              </span>
+              <span className="text-stone-600">·</span>
+              <span className="flex items-center gap-1 text-cyan-300 font-bold">
+                <Gem className="h-3.5 w-3.5 text-cyan-400" />
+                {profile.meta.crystals}
+              </span>
+              <span className="text-stone-600">·</span>
+              <span className="flex items-center gap-1 font-sans text-[11px] font-semibold text-emerald-400">
+                {cloudStatus === 'syncing' ? (
+                  <CloudUpload className="h-3.5 w-3.5 text-amber-300" />
+                ) : (
+                  <CloudCheck className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                <span className="hidden xl:inline">
+                  {cloudStatus === 'syncing' ? 'Syncing' : 'Cloud Synced'}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onPointerDown={(e) => fireAction(e, onLockPointer)}
+                className="hidden lg:flex df-glass h-8 items-center gap-1 rounded-sm px-2.5 text-[11px] font-semibold text-stone-200 hover:border-[#e5c98b]"
+                title="Kunci Kursor untuk Kamera Bebas (ESC untuk melepas)"
+              >
+                Lock Kamera
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => fireAction(e, onOpenSettings)}
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:text-[#e5c98b]"
+                aria-label="Pengaturan"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => fireAction(e, onToggleFullscreen)}
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:text-[#e5c98b]"
+                aria-label="Layar Penuh"
+              >
+                {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => fireAction(e, onExitToLobby)}
+                className="flex h-8 items-center gap-1 rounded-sm border border-rose-500/50 bg-rose-950/75 px-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/80"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Lobi
+              </button>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onPointerDown={(e) => fireAction(e, onLockPointer)}
-            className="hidden md:flex items-center gap-1 rounded-xl border border-stone-700 bg-[#0b0e17]/90 px-2.5 py-2 text-[11px] font-semibold text-stone-200 hover:border-amber-400/60"
-            title="Kunci Kursor untuk Kamera Bebas (ESC untuk melepas)"
-          >
-            Lock Kamera
-          </button>
-
-          <button
-            type="button"
-            onPointerDown={(e) => fireAction(e, onOpenSettings)}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-700 bg-[#0b0e17]/90 text-stone-200 hover:text-amber-300"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onPointerDown={(e) => fireAction(e, onToggleFullscreen)}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-stone-700 bg-[#0b0e17]/90 text-stone-200 hover:text-amber-300"
-          >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            onPointerDown={(e) => fireAction(e, onExitToLobby)}
-            className="flex h-9 items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-950/70 px-3 text-xs font-semibold text-rose-200 hover:bg-rose-900/80"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Lobi
-          </button>
+          <MinimapRadar
+            arenaRadius={hud.radarData.arenaRadius}
+            player={hud.radarData.player}
+            allies={hud.radarData.allies}
+            enemies={hud.radarData.enemies}
+            size={84}
+          />
         </div>
       </div>
 
       {/* Center Notices: Downed / Revive Prompt */}
       {hud.isDowned && (
-        <div className="pointer-events-none self-center rounded-xl border border-rose-500/60 bg-rose-950/90 px-6 py-3 text-center">
+        <div className="pointer-events-none self-center df-glass-boss rounded-sm px-6 py-3 text-center">
           <div className="font-display text-base font-bold text-rose-200">Karakter Tumbang!</div>
           <div className="text-xs text-rose-300 mt-0.5">
             {roomPlayers.length > 1
@@ -505,7 +644,7 @@ export function BattleHud({
           <button
             type="button"
             onPointerDown={(e) => fireAction(e, onRevive)}
-            className="flex items-center gap-2 rounded-xl border border-emerald-400 bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg hover:bg-emerald-500"
+            className="flex items-center gap-2 rounded-sm border border-emerald-400 bg-emerald-700/90 px-5 py-2.5 text-sm font-bold text-white shadow-lg hover:bg-emerald-600"
           >
             <Heart className="h-4 w-4" />
             Revive {hud.nearbyDownedUser} (F)
@@ -520,46 +659,48 @@ export function BattleHud({
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
-        className="pointer-events-auto fixed left-0 top-24 bottom-0 w-[45vw] touch-none select-none z-10"
+        className="pointer-events-auto fixed left-0 top-28 bottom-14 w-[45vw] touch-none select-none z-10"
       >
-        {/* Dynamic Floating Outer Ring (appears at exact touch startX, startY; fades smoothly when released) */}
+        {/* Dynamic Floating Outer Ring (white-gold rim spawns at touch startX, startY) */}
         <div
           style={
             joyActiveAnchor
               ? { left: joyActiveAnchor.left, top: joyActiveAnchor.top, transform: 'translate(-50%, -50%)' }
-              : { left: 76, bottom: 26 }
+              : { left: 72, bottom: 32 }
           }
-          className={`pointer-events-none absolute flex h-32 w-32 items-center justify-center rounded-full border transition-opacity duration-150 ${
+          className={`pointer-events-none absolute flex h-32 w-32 items-center justify-center rounded-full border-2 transition-opacity duration-150 ${
             joyActiveAnchor
-              ? 'border-amber-400/85 bg-[#0b0e17]/75 opacity-100 shadow-[0_0_24px_rgba(245,158,11,0.22)]'
-              : 'border-stone-500/35 bg-[#0b0e17]/20 opacity-25'
+              ? 'border-[#f4e4bc]/85 bg-[#0b0e17]/70 opacity-100 shadow-[0_0_26px_rgba(200,169,110,0.3)]'
+              : 'border-[#C8A96E]/30 bg-[#0b0e17]/20 opacity-30'
           }`}
         >
           <div
             style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
-            className="h-12 w-12 rounded-full border border-amber-300/90 bg-amber-500/55 shadow-lg"
+            className="h-12 w-12 rounded-full border border-[#fef3c7]/90 bg-gradient-to-br from-[#e5c98b]/75 to-[#8a6a32]/85 shadow-lg"
           />
         </div>
       </div>
 
-      {/* Bottom Controls: Desktop Hint + Right Curved Action Arc (Right 55% remains camera-draggable around buttons) */}
-      <div className="flex items-end justify-end gap-4 z-20">
+      {/* Bottom Controls: Quick Chat (Left) + Desktop Hint + Curved Action Cluster (Right) */}
+      <div className="flex items-end justify-between gap-4 z-20">
+        <QuickChatWidget messages={quickChatMessages} onSendMessage={onSendQuickChat} />
+
         {/* Center subtle desktop keybind hint */}
-        <div className="hidden lg:block mr-auto ml-44 rounded-lg border border-stone-800 bg-[#0b0e17]/80 px-3 py-1 text-[11px] text-stone-400">
-          WASD / Analog Kiri Gerak · Geser Kanan Putar Kamera · Space Dash · Q/E/R Skill · J/Klik Serang · Tab Lock · 1 Potion
+        <div className="hidden xl:block df-glass rounded-sm px-3 py-1 text-[10px] text-stone-300">
+          WASD / Analog Kiri Gerak · Geser Kanan Kamera · Space Dash · Q/E/R Skill · J/Klik Serang · Tab Lock · 1 Potion
         </div>
 
-        {/* Right Curved Action Arc */}
-        <div className="pointer-events-auto relative flex items-end gap-2.5 touch-none">
-          {/* Potion & Lock-On */}
-          <div className="flex flex-col gap-2 pb-1">
+        {/* Right Ergonomic Curved Action Cluster */}
+        <div className="pointer-events-auto relative flex items-end gap-2.5 touch-none pb-1 pr-1">
+          {/* Lock-On & Health Potion (outer-left arc) */}
+          <div className="flex flex-col items-center gap-2 pb-1">
             <button
               type="button"
               onPointerDown={(e) => fireAction(e, onToggleLock)}
-              className={`flex h-11 w-11 items-center justify-center rounded-full border text-xs font-bold transition ${
+              className={`flex h-10 w-10 items-center justify-center rounded-full border transition ${
                 hud.lockedTarget
-                  ? 'border-rose-400 bg-rose-600 text-white shadow-[0_0_16px_rgba(239,68,68,0.55)]'
-                  : 'border-stone-600 bg-[#0d121d]/90 text-stone-200'
+                  ? 'border-rose-400 bg-rose-700/90 text-white shadow-[0_0_16px_rgba(239,68,68,0.6)]'
+                  : 'df-glass text-stone-200 hover:border-[#e5c98b]'
               }`}
               title="Lock-On Target (Tab)"
             >
@@ -568,53 +709,60 @@ export function BattleHud({
             <button
               type="button"
               onPointerDown={(e) => fireAction(e, onPotion, false)}
-              className="relative flex h-11 w-11 flex-col items-center justify-center rounded-full border border-rose-500/60 bg-rose-950/85 text-rose-200 hover:bg-rose-900"
+              className="df-glass relative flex h-12 w-12 flex-col items-center justify-center rounded-full border-rose-500/60 bg-rose-950/75 text-rose-100 hover:border-rose-400"
               title="Health Potion (Tombol 1)"
             >
-              <Heart className="h-4 w-4" />
-              <span className="font-mono-num text-[10px] leading-none">{profile.meta.healthPotions}</span>
+              <PotionVialEmblem className="h-5 w-5" />
+              <span className="absolute -bottom-1 right-0 rounded-sm border border-[#C8A96E]/70 bg-[#0b0d14] px-1 font-mono-num text-[9px] font-bold text-amber-200">
+                {profile.meta.healthPotions}
+              </span>
             </button>
           </div>
 
-          {/* 3 Skills Q / E / R in curved layout with smooth radial sweep + ready pulse */}
-          <div className="flex items-end gap-2 pb-3">
-            {cls.skills.map((sk) => {
+          {/* 3 Class Skills in Curved Thumb Arc with Skill Name Labels + Conic Sweep + Ready Pulse */}
+          <div className="flex items-end gap-2 pb-2">
+            {cls.skills.map((sk, idx) => {
               const cd = hud.skillCooldowns[sk.key];
               const pct = Math.max(0, Math.min(1, cd / Math.max(0.1, sk.cooldown)));
               const disabled = cd > 0 || hud.mp < sk.mpCost;
               const isFlashingReady = readyFlash[sk.key];
+              const arcLift = idx === 0 ? 'translate-y-0' : idx === 1 ? '-translate-y-3' : '-translate-y-6';
               return (
-                <button
-                  key={sk.key}
-                  type="button"
-                  disabled={disabled}
-                  onPointerDown={(e) => {
-                    if (disabled) return;
-                    fireAction(e, () => onSkill(sk.key), false);
-                  }}
-                  className={`relative flex h-13 w-13 flex-col items-center justify-center overflow-hidden rounded-full border border-amber-400/65 bg-[#121726]/92 text-stone-100 hover:border-amber-300 disabled:opacity-65 transition ${
-                    isFlashingReady ? 'animate-skill-ready border-amber-300' : ''
-                  }`}
-                  title={`${sk.name} (${sk.mpCost} MP)`}
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                  <span className="font-mono-num text-[11px] font-bold">{sk.key}</span>
-                  {cd > 0 && (
-                    <span
-                      style={{
-                        background: `conic-gradient(from 0deg, rgba(6, 9, 16, 0.88) ${pct * 360}deg, rgba(6, 9, 16, 0.16) ${pct * 360}deg)`,
-                      }}
-                      className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[11px] font-extrabold text-amber-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
-                    >
-                      {cd.toFixed(1)}s
-                    </span>
-                  )}
-                </button>
+                <div key={sk.key} className={`flex flex-col items-center gap-1 ${arcLift}`}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onPointerDown={(e) => {
+                      if (disabled) return;
+                      fireAction(e, () => onSkill(sk.key), false);
+                    }}
+                    className={`df-glass relative flex h-13 w-13 flex-col items-center justify-center overflow-hidden rounded-full text-stone-100 hover:border-[#f2d492] disabled:opacity-65 transition ${
+                      isFlashingReady ? 'animate-skill-ready border-amber-300' : ''
+                    }`}
+                    title={`${sk.name} (${sk.mpCost} MP)`}
+                  >
+                    <SkillEmblem slot={sk.key} element={sk.element} className="h-5 w-5" />
+                    <span className="font-mono-num text-[9px] font-bold text-[#e5c98b]">{sk.key}</span>
+                    {cd > 0 && (
+                      <span
+                        style={{
+                          background: `conic-gradient(from 0deg, rgba(6, 9, 16, 0.88) ${pct * 360}deg, rgba(6, 9, 16, 0.16) ${pct * 360}deg)`,
+                        }}
+                        className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[11px] font-extrabold text-amber-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
+                      >
+                        {cd.toFixed(1)}s
+                      </span>
+                    )}
+                  </button>
+                  <span className="max-w-[82px] truncate rounded-sm bg-[#090b12]/80 px-1 text-center text-[9px] font-semibold text-stone-200">
+                    {isFlashingReady ? 'Ready!' : sk.name}
+                  </span>
+                </div>
               );
             })}
           </div>
 
-          {/* Dash & Primary Attack */}
+          {/* Dash / Dodge Roll & Primary SERANG + 3x Combo Progress Ring */}
           <div className="flex flex-col items-center gap-2">
             {(() => {
               const dashCd = hud.skillCooldowns.dash;
@@ -627,18 +775,18 @@ export function BattleHud({
                     if (dashCd > 0) return;
                     fireAction(e, onDash, false);
                   }}
-                  className={`relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border border-sky-400/65 bg-sky-950/85 text-xs font-bold text-sky-200 hover:bg-sky-900 disabled:opacity-65 transition ${
+                  className={`df-glass relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border-sky-400/65 bg-sky-950/75 text-sky-100 hover:border-sky-300 disabled:opacity-65 transition ${
                     readyFlash.dash ? 'animate-skill-ready border-sky-300' : ''
                   }`}
                   title="Dash / Dodge Roll (Space)"
                 >
-                  <Shield className="h-4 w-4" />
+                  <DashRollEmblem className="h-5 w-5" />
                   {dashCd > 0 && (
                     <span
                       style={{
                         background: `conic-gradient(from 0deg, rgba(6, 9, 16, 0.88) ${dashPct * 360}deg, rgba(6, 9, 16, 0.16) ${dashPct * 360}deg)`,
                       }}
-                      className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[11px] font-extrabold text-sky-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
+                      className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[10px] font-extrabold text-sky-200"
                     >
                       {dashCd.toFixed(1)}s
                     </span>
@@ -646,17 +794,52 @@ export function BattleHud({
                 </button>
               );
             })()}
-            <button
-              type="button"
-              onPointerDown={(e) => fireAction(e, onAttack, false)}
-              style={{ borderColor: ELEMENT_META[hud.activeWeaponElement].cssHex }}
-              className="flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 bg-amber-500 text-xs font-extrabold text-stone-950 shadow-xl active:scale-95"
-            >
-              <span>SERANG</span>
-              <span className="font-mono-num text-[9px] font-bold text-stone-900/80">
-                Hit {hud.comboStep}/3
-              </span>
-            </button>
+
+            <div className="relative flex items-center justify-center">
+              {/* 3x COMBO circular SVG progress ring wrapping SERANG */}
+              <svg
+                width="76"
+                height="76"
+                viewBox="0 0 76 76"
+                className="pointer-events-none absolute -inset-1 -rotate-90"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="38"
+                  cy="38"
+                  r="33"
+                  fill="none"
+                  stroke="rgba(200, 169, 110, 0.25)"
+                  strokeWidth="3"
+                />
+                <circle
+                  cx="38"
+                  cy="38"
+                  r="33"
+                  fill="none"
+                  stroke={ELEMENT_META[hud.activeWeaponElement].cssHex}
+                  strokeWidth="3.5"
+                  strokeDasharray={comboCircumference}
+                  strokeDashoffset={comboDashOffset}
+                  strokeLinecap="round"
+                />
+              </svg>
+
+              <button
+                type="button"
+                onPointerDown={(e) => fireAction(e, onAttack, false)}
+                style={{ borderColor: ELEMENT_META[hud.activeWeaponElement].cssHex }}
+                className="relative flex h-[68px] w-[68px] flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] text-stone-950 shadow-[0_0_24px_rgba(200,169,110,0.45)] active:scale-95"
+              >
+                <SwordEmblem className="h-6 w-6" />
+                <span className="font-display text-[10px] font-extrabold tracking-wider leading-none">
+                  SERANG
+                </span>
+                <span className="font-mono-num text-[8px] font-black text-stone-950/90 mt-0.5">
+                  3x COMBO {hud.comboStep}/3
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

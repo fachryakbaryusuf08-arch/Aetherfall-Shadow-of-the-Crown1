@@ -222,6 +222,7 @@ export interface RoomBroadcastEvents {
   onDropsSync: (drops: DropItemRuntime[]) => void;
   onTeamEffect: (payload: { kind: 'heal' | 'shield' | 'buff' | 'revive'; amount?: number; targetUser?: string; fromUser: string }) => void;
   onVictory: (payload: { mapId: number; difficulty: Difficulty }) => void;
+  onQuickChat?: (payload: { id: string; sender: string; classType: string; text: string; timestamp: number }) => void;
 }
 
 export function subscribeRoomRealtime(
@@ -235,6 +236,7 @@ export function subscribeRoomRealtime(
   sendDrops: (drops: DropItemRuntime[]) => void;
   sendTeamEffect: (payload: Parameters<RoomBroadcastEvents['onTeamEffect']>[0]) => void;
   sendVictory: (payload: Parameters<RoomBroadcastEvents['onVictory']>[0]) => void;
+  sendQuickChat: (payload: { id: string; sender: string; classType: string; text: string; timestamp: number }) => void;
   unsubscribe: () => void;
 } {
   const channel = supabase.channel(`aetherfall_room:${roomCode}`, {
@@ -286,6 +288,9 @@ export function subscribeRoomRealtime(
     .on('broadcast', { event: 'victory' }, ({ payload }) => {
       events.onVictory(payload);
     })
+    .on('broadcast', { event: 'quick_chat' }, ({ payload }) => {
+      events.onQuickChat?.(payload);
+    })
     .subscribe();
 
   return {
@@ -296,6 +301,7 @@ export function subscribeRoomRealtime(
     sendDrops: (drops) => channel.send({ type: 'broadcast', event: 'drops_sync', payload: { drops } }),
     sendTeamEffect: (payload) => channel.send({ type: 'broadcast', event: 'team_effect', payload }),
     sendVictory: (payload) => channel.send({ type: 'broadcast', event: 'victory', payload }),
+    sendQuickChat: (payload) => channel.send({ type: 'broadcast', event: 'quick_chat', payload }),
     unsubscribe: () => {
       supabase.removeChannel(channel);
     },

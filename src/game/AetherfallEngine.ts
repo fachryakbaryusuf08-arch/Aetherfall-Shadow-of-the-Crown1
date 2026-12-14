@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   CLASS_DEFINITIONS,
   DIFFICULTY_MULTIPLIERS,
@@ -8,6 +12,12 @@ import {
   computePlayerCombatStats,
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
+import {
+  advanceComboStep,
+  applyStunGaugeHit,
+  calculateElementalHit,
+  shouldTriggerPhase2Enrage,
+} from './combatMath';
 import { buildBattleMapEnvironment, buildLobbyEnvironment, type AnimatedEnvHandle } from './maps';
 import {
   animateHeroRig,
@@ -17,7 +27,7 @@ import {
   type HeroRig,
   type MonsterMeshRig,
 } from './models';
-import { createContactShadowTexture } from './textures';
+import { createContactShadowTexture, createRunicTelegraphTexture } from './textures';
 import type {
   ClassType,
   Difficulty,
@@ -56,6 +66,10 @@ export interface EngineHudSnapshot {
     maxHp: number;
     enraged?: boolean;
     weaknessElement?: ElementType;
+    stunGauge: number;
+    maxStunGauge: number;
+    burnActive?: boolean;
+    chillActive?: boolean;
   } | null;
   waveText: string;
   monstersAlive: number;
@@ -72,6 +86,12 @@ export interface EngineHudSnapshot {
     totalDamage: number;
     maxHit: number;
     activeSeconds: number;
+  };
+  radarData: {
+    arenaRadius: number;
+    player: { x: number; z: number; rotY: number };
+    allies: { username: string; x: number; z: number; classType: ClassType }[];
+    enemies: { x: number; z: number; isBoss: boolean; isMiniBoss?: boolean }[];
   };
 }
 
@@ -127,11 +147,14 @@ function detectSoftwareGl(): boolean {
 export class AetherfallEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private clock = new THREE.Clock();
   private isSoftwareGl: boolean;
   private shadowTex: THREE.Texture;
+  private runicTelegraphTex: THREE.CanvasTexture;
 
   private mode: 'lobby' | 'battle' = 'lobby';
   private mapId = 1;
@@ -155,7 +178,7 @@ export class AetherfallEngine {
     }
   >();
   private monsterRigs = new Map<string, MonsterMeshRig>();
-  private telegraphMeshes = new Map<string, THREE.Mesh>();
+  private telegraphMeshes = new Map<string, THREE.Group>();
   private dropMeshes = new Map<string, THREE.Mesh>();
   private vfxList: VfxMesh[] = [];
 
@@ -243,13 +266,15 @@ export class AetherfallEngine {
     this.callbacks = callbacks;
 
     this.isSoftwareGl = detectSoftwareGl();
+    document.documentElement.dataset.softwareGl = String(this.isSoftwareGl);
+
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl && settings.graphicsQuality !== 'low',
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.2;
+    this.renderer.toneMappingExposure = 1.25;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
 
@@ -264,7 +289,16 @@ export class AetherfallEngine {
     const h = container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(58, w / Math.max(1, h), 0.1, 240);
 
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.85, 0.6, 0.75);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
+    }
+
     this.shadowTex = createContactShadowTexture();
+    this.runicTelegraphTex = createRunicTelegraphTexture();
 
     // Glowing Crimson Red Lock-On Target Indicator at enemy feet
     this.lockReticle = new THREE.Group();
@@ -401,13 +435,14 @@ export class AetherfallEngine {
     this.skillCooldowns = { Q: 0, E: 0, R: 0, dash: 0 };
     this.playerX = 0;
     this.playerZ = 3.2;
-    this.playerRotY = Math.PI;
-    this.camYaw = 0;
-    this.camPitch = 0.24;
+    this.playerRotY = Math.PI * 0.92;
+    this.camYaw = 0.24;
+    this.camPitch = 0.34;
     if (this.playerRig) {
       this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
       this.playerRig.root.rotation.y = this.playerRotY;
     }
+    this.snapCameraToHero();
 
     // Spawn 2 Armored Training Dummies in Lobby Courtyard (Normal & Boss-tier)
     this.resetTrainingDps();
@@ -478,13 +513,19 @@ export class AetherfallEngine {
     this.dummyRecentHits = [];
   }
 
-  public startBattleMap(mapId: number, difficulty: Difficulty, isHost: boolean, squadCount: number) {
+  public startBattleMap(
+    mapId: number,
+    difficulty: Difficulty,
+    isHost: boolean,
+    squadCount: number,
+    initialWave = 1
+  ) {
     this.mode = 'battle';
     this.mapId = mapId;
     this.difficulty = difficulty;
     this.isHost = isHost;
     this.squadCount = Math.max(1, squadCount);
-    this.wave = 1;
+    this.wave = Math.max(1, Math.min(5, initialWave));
     this.victorySent = false;
     this.defeatSent = false;
     this.lockedMonsterId = null;
@@ -515,15 +556,20 @@ export class AetherfallEngine {
     this.comboResetTimer = 0;
     this.skillCooldowns = { Q: 0, E: 0, R: 0, dash: 0 };
 
-    // Spawn near Southern Gate of the expanded 52m Arena for forward exploration
+    // Spawn near Southern Gate of the expanded 52m Arena (or inner sanctum when previewing Boss wave 5)
     this.playerX = 0;
-    this.playerZ = 32;
+    this.playerZ = this.wave === 5 ? -4 : 32;
     this.playerRotY = Math.PI;
     this.camYaw = 0;
     this.camPitch = 0.3;
+    if (this.playerRig) {
+      this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+      this.playerRig.root.rotation.y = this.playerRotY;
+    }
+    this.snapCameraToHero();
 
     if (this.isHost) {
-      this.spawnWave(1);
+      this.spawnWave(this.wave);
     }
 
     soundEngine.startBgm(mapId >= 3 ? 'dark' : 'high');
@@ -582,6 +628,8 @@ export class AetherfallEngine {
       telegraphRadius: isMiniBoss ? 4.2 : 0,
       hitFlash: 0,
       stunTimer: 0,
+      stunGauge: isMiniBoss ? 0 : undefined,
+      maxStunGauge: isMiniBoss ? 60 : undefined,
       slowTimer: 0,
       dead: false,
     });
@@ -642,6 +690,8 @@ export class AetherfallEngine {
         enrageChainCount: 0,
         hitFlash: 0,
         stunTimer: 0,
+        stunGauge: 0,
+        maxStunGauge: 100,
         slowTimer: 0,
         dead: false,
       });
@@ -832,11 +882,7 @@ export class AetherfallEngine {
     const cls = CLASS_DEFINITIONS[this.profile.active_class];
     const stats = computePlayerCombatStats(this.profile);
 
-    if (this.comboResetTimer > 0) {
-      this.comboStep = ((this.comboStep % 3) + 1) as 1 | 2 | 3;
-    } else {
-      this.comboStep = 1;
-    }
+    this.comboStep = advanceComboStep(this.comboStep, this.comboResetTimer);
     this.comboResetTimer = 1.15;
 
     const step = this.comboStep;
@@ -1011,27 +1057,22 @@ export class AetherfallEngine {
     forceCrit: boolean
   ): { dmg: number; isCrit: boolean; isWeakness: boolean; lifesteal: number; atk: number; elemBoost: number } {
     const stats = computePlayerCombatStats(this.profile);
-    const buffMult = this.buffTimer > 0 ? 1.35 : 1.0;
-    const isCrit = forceCrit || Math.random() < stats.critRate;
-    const isWeakness = m.weaknessElement === element;
-    const weaknessMult = isWeakness ? 1.35 : 1.0;
-    const lightBonus = element === 'Light' && m.isDark ? 1.25 : 1.0;
-    const elemMult = 1 + stats.elementalBoost;
-
-    const dmg = Math.round(
-      stats.atk *
-        baseMultiplier *
-        buffMult *
-        elemMult *
-        weaknessMult *
-        lightBonus *
-        (isCrit ? stats.critDamage : 1.0) *
-        (0.92 + Math.random() * 0.16)
-    );
+    const res = calculateElementalHit({
+      atk: stats.atk,
+      baseMultiplier,
+      buffActive: this.buffTimer > 0,
+      element,
+      elementalBoost: stats.elementalBoost,
+      critRate: stats.critRate,
+      critDamage: stats.critDamage,
+      forceCrit,
+      targetWeakness: m.weaknessElement,
+      targetIsDark: m.isDark,
+    });
     return {
-      dmg,
-      isCrit,
-      isWeakness,
+      dmg: res.damage,
+      isCrit: res.isCrit,
+      isWeakness: res.isWeakness,
       lifesteal: stats.lifesteal,
       atk: stats.atk,
       elemBoost: stats.elementalBoost,
@@ -1062,7 +1103,7 @@ export class AetherfallEngine {
           if (dist <= 6.4) {
             const sparkDmg = Math.max(10, Math.round(hitDmg * 0.35));
             this.spawnLightningArcVfx(m.x, 1.3, m.z, other.x, 1.3, other.z);
-            this.deliverDamageToMonster(other, sparkDmg, false, false, 'spark');
+            this.deliverDamageToMonster(other, sparkDmg, false, false, 'spark', 'Lightning');
             arcs += 1;
             if (arcs >= 2) break;
           }
@@ -1098,7 +1139,19 @@ export class AetherfallEngine {
 
       const res = this.computeElementalHit(m, multiplier, element, forceCrit);
       if (stunSec > 0 && !m.isTrainingDummy) m.stunTimer = Math.max(m.stunTimer, stunSec);
-      this.deliverDamageToMonster(m, res.dmg, res.isCrit, res.isWeakness);
+      if ((m.isBoss || m.isMiniBoss) && !m.isTrainingDummy && m.maxStunGauge) {
+        const stunGain = guaranteedProc ? 22 : multiplier >= 1.35 ? 16 : 7;
+        const sg = applyStunGaugeHit(m.stunGauge || 0, m.maxStunGauge, stunGain);
+        m.stunGauge = sg.nextGauge;
+        if (sg.triggeredStunBreak) {
+          m.stunTimer = Math.max(m.stunTimer, 2.6);
+          m.telegraphTimer = 0;
+          this.spawnRingVfx(m.x, m.z, 6.2, 0xfacc15, 0.7);
+          this.spawnFloatingText('STUN BREAK!', new THREE.Vector3(m.x, 4.2, m.z), 'crit', false, element);
+          soundEngine.playSfx('warning');
+        }
+      }
+      this.deliverDamageToMonster(m, res.dmg, res.isCrit, res.isWeakness, undefined, element);
       this.applyElementalProc(m, element, res.dmg, res.atk, res.elemBoost, guaranteedProc);
 
       if (res.lifesteal > 0 && this.hp < this.maxHp) {
@@ -1126,7 +1179,19 @@ export class AetherfallEngine {
       if (dist <= radius + m.radius) {
         const res = this.computeElementalHit(m, multiplier, element, false);
         if (slowSec > 0 && !m.isTrainingDummy) m.slowTimer = Math.max(m.slowTimer, slowSec);
-        this.deliverDamageToMonster(m, res.dmg, res.isCrit, res.isWeakness);
+        if ((m.isBoss || m.isMiniBoss) && !m.isTrainingDummy && m.maxStunGauge) {
+          const stunGain = guaranteedProc ? 24 : 10;
+          const sg = applyStunGaugeHit(m.stunGauge || 0, m.maxStunGauge, stunGain);
+          m.stunGauge = sg.nextGauge;
+          if (sg.triggeredStunBreak) {
+            m.stunTimer = Math.max(m.stunTimer, 2.6);
+            m.telegraphTimer = 0;
+            this.spawnRingVfx(m.x, m.z, 6.2, 0xfacc15, 0.7);
+            this.spawnFloatingText('STUN BREAK!', new THREE.Vector3(m.x, 4.2, m.z), 'crit', false, element);
+            soundEngine.playSfx('warning');
+          }
+        }
+        this.deliverDamageToMonster(m, res.dmg, res.isCrit, res.isWeakness, undefined, element);
         this.applyElementalProc(m, element, res.dmg, res.atk, res.elemBoost, guaranteedProc);
 
         if (res.lifesteal > 0 && this.hp < this.maxHp) {
@@ -1162,7 +1227,8 @@ export class AetherfallEngine {
     damage: number,
     isCrit: boolean,
     isWeakness = false,
-    floatKindOverride?: FloatingDamageText['kind']
+    floatKindOverride?: FloatingDamageText['kind'],
+    element?: ElementType
   ) {
     if (m.isTrainingDummy) {
       m.hp = Math.max(1, m.hp - damage);
@@ -1170,16 +1236,28 @@ export class AetherfallEngine {
       m.hitFlash = 0.16;
       this.recordTrainingDamage(damage);
       const kind = floatKindOverride || (isCrit ? 'crit' : 'damage');
-      this.spawnFloatingText(`${damage}${isCrit ? '!' : ''}`, new THREE.Vector3(m.x, m.isBoss ? 2.8 : 2.1, m.z), kind, isWeakness);
+      this.spawnFloatingText(
+        `${damage}${isCrit ? '!' : ''}`,
+        new THREE.Vector3(m.x, m.isBoss ? 2.8 : 2.1, m.z),
+        kind,
+        isWeakness,
+        element
+      );
       soundEngine.playSfx('hit');
       return;
     }
 
     if (this.isHost) {
-      this.damageMonsterInternal(m, damage, isCrit, true, isWeakness, floatKindOverride);
+      this.damageMonsterInternal(m, damage, isCrit, true, isWeakness, floatKindOverride, element);
     } else {
       const kind = floatKindOverride || (isCrit ? 'crit' : 'damage');
-      this.spawnFloatingText(`${damage}${isCrit ? '!' : ''}`, new THREE.Vector3(m.x, m.isBoss ? 3.4 : 1.9, m.z), kind, isWeakness);
+      this.spawnFloatingText(
+        `${damage}${isCrit ? '!' : ''}`,
+        new THREE.Vector3(m.x, m.isBoss ? 3.4 : 1.9, m.z),
+        kind,
+        isWeakness,
+        element
+      );
       soundEngine.playSfx('hit');
       this.callbacks.onBroadcastMonsterDamage(m.id, damage, isCrit);
     }
@@ -1191,22 +1269,32 @@ export class AetherfallEngine {
     isCrit: boolean,
     showFloat: boolean,
     isWeakness = false,
-    floatKindOverride?: FloatingDamageText['kind']
+    floatKindOverride?: FloatingDamageText['kind'],
+    element?: ElementType
   ) {
     m.hp = Math.max(0, m.hp - damage);
     m.hitFlash = 0.15;
     if (showFloat) {
       const kind = floatKindOverride || (isCrit ? 'crit' : 'damage');
-      this.spawnFloatingText(`${damage}${isCrit ? '!' : ''}`, new THREE.Vector3(m.x, m.isBoss ? 3.4 : 1.9, m.z), kind, isWeakness);
+      this.spawnFloatingText(
+        `${damage}${isCrit ? '!' : ''}`,
+        new THREE.Vector3(m.x, m.isBoss ? 3.4 : 1.9, m.z),
+        kind,
+        isWeakness,
+        element
+      );
       soundEngine.playSfx('hit');
     }
 
-    // Phase 2 Enrage trigger for Final Boss Malakor (< 40% HP)
-    if (m.isBoss && this.mapId === 5 && !m.enraged && m.hp > 0 && m.hp / m.maxHp <= 0.4) {
+    // Phase 2 Enrage trigger for Final Boss Malakor (<= 40% HP)
+    if (shouldTriggerPhase2Enrage(m.isBoss, this.mapId, Boolean(m.enraged), m.hp, m.maxHp)) {
       m.enraged = true;
       m.enrageChainCount = 2;
-      this.spawnRingVfx(m.x, m.z, 9.5, 0xef4444, 0.9);
-      this.spawnFloatingText('MALAKOR ENRAGED!', new THREE.Vector3(m.x, 4.9, m.z), 'crit');
+      this.spawnRingVfx(m.x, m.z, 10.5, 0xef4444, 0.95);
+      this.spawnRingVfx(m.x, m.z, 6.2, 0xfb923c, 0.65);
+      this.cameraShakeTimer = 0.42;
+      this.cameraShakeIntensity = 0.42;
+      this.spawnFloatingText('FASE 2 - ENRAGED!', new THREE.Vector3(m.x, 4.9, m.z), 'crit');
       soundEngine.playSfx('warning');
     }
 
@@ -1250,7 +1338,8 @@ export class AetherfallEngine {
     text: string,
     worldPos: THREE.Vector3,
     kind: FloatingDamageText['kind'],
-    isWeakness = false
+    isWeakness = false,
+    element?: ElementType
   ) {
     if (!this.settings.showFloatingDamage && (kind === 'damage' || kind === 'crit' || kind === 'burn' || kind === 'spark')) {
       return;
@@ -1262,6 +1351,7 @@ export class AetherfallEngine {
       screenY: 0,
       kind,
       isWeakness,
+      element,
       worldPos: worldPos.clone(),
       ttl: 0.9,
     });
@@ -1278,7 +1368,7 @@ export class AetherfallEngine {
     this.vfxList.push({ mesh: ring, life, maxLife: life, growSpeed: 2.2 });
   }
 
-  // 3D Curved Tapered Slash Trail / Ribbon Mesh oriented along the combo swing plane
+  // 3D Curved Luminous Slash Ribbon Mesh oriented along the combo swing plane (bloom-ready)
   private spawnComboSlashTrail(
     x: number,
     z: number,
@@ -1308,12 +1398,12 @@ export class AetherfallEngine {
     }
 
     const outerArc = new THREE.Mesh(
-      new THREE.RingGeometry(1.05 * scale, 1.85 * scale, 26, 1, -Math.PI * 0.38, Math.PI * 0.78),
+      new THREE.RingGeometry(1.02 * scale, 1.94 * scale, 32, 1, -Math.PI * 0.42, Math.PI * 0.84),
       new THREE.MeshBasicMaterial({
         color: colorHex,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.96,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
@@ -1322,12 +1412,12 @@ export class AetherfallEngine {
     outerArc.rotation.z = Math.PI / 2;
 
     const coreArc = new THREE.Mesh(
-      new THREE.RingGeometry(1.42 * scale, 1.68 * scale, 26, 1, -Math.PI * 0.34, Math.PI * 0.7),
+      new THREE.RingGeometry(1.42 * scale, 1.72 * scale, 32, 1, -Math.PI * 0.36, Math.PI * 0.74),
       new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+        color: 0xfffbeb,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.95,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
@@ -1335,10 +1425,24 @@ export class AetherfallEngine {
     coreArc.rotation.x = -Math.PI / 2;
     coreArc.rotation.z = Math.PI / 2;
 
-    swingPlane.add(outerArc, coreArc);
+    const rimArc = new THREE.Mesh(
+      new THREE.RingGeometry(1.88 * scale, 1.98 * scale, 32, 1, -Math.PI * 0.34, Math.PI * 0.68),
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.78,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    rimArc.rotation.x = -Math.PI / 2;
+    rimArc.rotation.z = Math.PI / 2;
+
+    swingPlane.add(outerArc, coreArc, rimArc);
     pivot.add(swingPlane);
     this.scene.add(pivot);
-    this.vfxList.push({ mesh: pivot, life: 0.24, maxLife: 0.24, growSpeed: 1.45 });
+    this.vfxList.push({ mesh: pivot, life: 0.25, maxLife: 0.25, growSpeed: 1.55 });
   }
 
   private spawnGroundBurstVfx(x: number, z: number, colorHex: number) {
@@ -1413,14 +1517,51 @@ export class AetherfallEngine {
       }
       if (m.telegraphTimer > 0) {
         if (!this.telegraphMeshes.has(m.id)) {
-          const tMesh = new THREE.Mesh(
-            new THREE.RingGeometry(0.3, m.telegraphRadius, 36),
-            new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false })
+          const tGroup = new THREE.Group();
+          tGroup.position.set(m.telegraphX, 0.06, m.telegraphZ);
+
+          const runeDisc = new THREE.Mesh(
+            new THREE.CircleGeometry(m.telegraphRadius, 48),
+            new THREE.MeshBasicMaterial({
+              map: this.runicTelegraphTex,
+              transparent: true,
+              opacity: 0.92,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            })
           );
-          tMesh.rotation.x = -Math.PI / 2;
-          tMesh.position.set(m.telegraphX, 0.06, m.telegraphZ);
-          this.scene.add(tMesh);
-          this.telegraphMeshes.set(m.id, tMesh);
+          runeDisc.rotation.x = -Math.PI / 2;
+
+          const outerRim = new THREE.Mesh(
+            new THREE.RingGeometry(m.telegraphRadius * 0.94, m.telegraphRadius, 48),
+            new THREE.MeshBasicMaterial({
+              color: 0xff4444,
+              transparent: true,
+              opacity: 0.88,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            })
+          );
+          outerRim.rotation.x = -Math.PI / 2;
+
+          const fillDisc = new THREE.Mesh(
+            new THREE.CircleGeometry(m.telegraphRadius, 36),
+            new THREE.MeshBasicMaterial({
+              color: 0xef4444,
+              transparent: true,
+              opacity: 0.22,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            })
+          );
+          fillDisc.rotation.x = -Math.PI / 2;
+          fillDisc.scale.setScalar(0.15);
+
+          tGroup.add(runeDisc, outerRim, fillDisc);
+          this.scene.add(tGroup);
+          this.telegraphMeshes.set(m.id, tGroup);
         }
       } else {
         const tm = this.telegraphMeshes.get(m.id);
@@ -1550,6 +1691,8 @@ export class AetherfallEngine {
       this.camera.aspect = w / Math.max(1, h);
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      if (this.composer) this.composer.setSize(w, h);
+      if (this.bloomPass) this.bloomPass.resolution.set(w, h);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -1607,7 +1750,11 @@ export class AetherfallEngine {
       const elapsed = this.clock.getElapsedTime();
 
       this.updateSimulation(dt, elapsed);
-      this.renderer.render(this.scene, this.camera);
+      if (this.composer && !this.isSoftwareGl && this.settings.graphicsQuality !== 'low') {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
 
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
@@ -1680,6 +1827,28 @@ export class AetherfallEngine {
       THREE.MathUtils.lerp(originY, goalY, t),
       THREE.MathUtils.lerp(originZ, goalZ, t)
     );
+  }
+
+  private snapCameraToHero() {
+    const camDist = this.mode === 'lobby' ? 6.6 : 6.9;
+    const shoulderOffset = this.mode === 'lobby' ? 0.55 : 0.92;
+    const rightX = Math.cos(this.camYaw);
+    const rightZ = -Math.sin(this.camYaw);
+
+    const rawGoalX =
+      this.playerX + Math.sin(this.camYaw) * Math.cos(this.camPitch) * camDist + rightX * shoulderOffset;
+    const rawGoalY = 1.65 + Math.sin(this.camPitch) * camDist;
+    const rawGoalZ =
+      this.playerZ + Math.cos(this.camYaw) * Math.cos(this.camPitch) * camDist + rightZ * shoulderOffset;
+
+    this.resolveCameraWallCollision(this.playerX, 1.5, this.playerZ, rawGoalX, rawGoalY, rawGoalZ);
+    this.camera.position.copy(_camGoal);
+    _camLook.set(
+      this.playerX + rightX * shoulderOffset * 0.55,
+      1.48,
+      this.playerZ + rightZ * shoulderOffset * 0.55
+    );
+    this.camera.lookAt(_camLook);
   }
 
   private updateSimulation(dt: number, elapsed: number) {
@@ -1848,8 +2017,8 @@ export class AetherfallEngine {
     }
 
     // Third-person Over-the-Shoulder Camera + Wall Collision + Micro Screen Shake on Combo Finisher
-    const camDist = this.mode === 'lobby' ? 5.9 : 6.9;
-    const shoulderOffset = this.mode === 'lobby' ? 0.5 : 0.92;
+    const camDist = this.mode === 'lobby' ? 6.6 : 6.9;
+    const shoulderOffset = this.mode === 'lobby' ? 0.55 : 0.92;
     const rightX = Math.cos(this.camYaw);
     const rightZ = -Math.sin(this.camYaw);
 
@@ -2137,19 +2306,40 @@ export class AetherfallEngine {
       }
       rig.body.position.y = m.hitFlash > 0 ? 0.12 : 0;
 
-      // Enrage Phase 2 visual aura & pulsing dark crimson-obsidian body glow
+      // Animate Runic AoE Telegraph Circle if active
+      const tGroup = this.telegraphMeshes.get(m.id);
+      if (tGroup && m.telegraphTimer > 0) {
+        tGroup.position.set(m.telegraphX, 0.06, m.telegraphZ);
+        if (tGroup.children[0]) tGroup.children[0].rotation.z += dt * 1.15;
+        if (tGroup.children[2]) {
+          const maxTele = m.enraged ? 1.05 : 1.45;
+          const prog = THREE.MathUtils.clamp(1 - m.telegraphTimer / maxTele, 0.12, 1.0);
+          tGroup.children[2].scale.setScalar(prog);
+        }
+      }
+
+      // Enrage Phase 2 visual aura & pulsing dark crimson-obsidian lava glow
       if (m.enraged && rig.enrageAura) {
         rig.enrageAura.visible = true;
         const mat = rig.enrageAura.material as THREE.MeshBasicMaterial;
-        mat.opacity = 0.55 + Math.sin(elapsed * 8) * 0.25;
-        rig.enrageAura.rotation.z += dt * 2.5;
+        mat.opacity = 0.62 + Math.sin(elapsed * 8) * 0.28;
+        rig.enrageAura.rotation.z += dt * 2.8;
         if (rig.mainMaterial) {
-          rig.mainMaterial.emissive.setHex(0x7f1d1d);
-          rig.mainMaterial.emissiveIntensity = 0.75 + Math.sin(elapsed * 7) * 0.35;
+          rig.mainMaterial.emissive.setHex(0xff3b00);
+          rig.mainMaterial.emissiveIntensity = 2.6 + Math.sin(elapsed * 7) * 0.7;
         }
         if (rig.accentMaterial) {
           rig.accentMaterial.emissive.setHex(0xef4444);
-          rig.accentMaterial.emissiveIntensity = 1.45 + Math.sin(elapsed * 9) * 0.45;
+          rig.accentMaterial.emissiveIntensity = 1.9 + Math.sin(elapsed * 9) * 0.55;
+        }
+        if (rig.coreMaterial) {
+          rig.coreMaterial.emissiveIntensity = 3.2 + Math.sin(elapsed * 10) * 0.8;
+        }
+        if (rig.wingMaterial) {
+          rig.wingMaterial.emissiveIntensity = 1.35 + Math.sin(elapsed * 7) * 0.4;
+        }
+        if (rig.bladeMaterial) {
+          rig.bladeMaterial.emissiveIntensity = 2.9 + Math.sin(elapsed * 8) * 0.6;
         }
       }
     }
@@ -2209,6 +2399,7 @@ export class AetherfallEngine {
         text: fd.text,
         kind: fd.kind,
         isWeakness: fd.isWeakness,
+        element: fd.element,
         screenX: ((_vec3A.x + 1) / 2) * w,
         screenY: ((-_vec3A.y + 1) / 2) * h,
       });
@@ -2242,6 +2433,25 @@ export class AetherfallEngine {
         : 0;
     const dps = elapsedDummySec > 0 ? Math.round(recentSum / elapsedDummySec) : 0;
 
+    const alliesRadar: { username: string; x: number; z: number; classType: ClassType }[] = [];
+    for (const [uname, rem] of this.remoteRigs.entries()) {
+      alliesRadar.push({
+        username: uname,
+        x: rem.rig.root.position.x,
+        z: rem.rig.root.position.z,
+        classType: rem.classType,
+      });
+    }
+
+    const enemiesRadar = this.monsters
+      .filter((m) => !m.dead)
+      .map((m) => ({
+        x: m.x,
+        z: m.z,
+        isBoss: m.isBoss,
+        isMiniBoss: m.isMiniBoss,
+      }));
+
     this.callbacks.onHudUpdate({
       hp: Math.round(this.hp),
       maxHp: Math.round(this.maxHp),
@@ -2270,14 +2480,18 @@ export class AetherfallEngine {
             maxHp: boss.maxHp,
             enraged: Boolean(boss.enraged),
             weaknessElement: boss.weaknessElement,
+            stunGauge: boss.stunGauge || 0,
+            maxStunGauge: boss.maxStunGauge || 100,
+            burnActive: (boss.burnTimer || 0) > 0,
+            chillActive: (boss.chillTimer || 0) > 0,
           }
         : null,
       waveText:
         this.wave === 5
-          ? 'Final Boss Wave (5 / 5)'
+          ? 'GELOMBANG 5 / 5'
           : this.wave === 3
-          ? 'Mini-Boss Wave (3 / 5)'
-          : `Gelombang ${this.wave} / 5`,
+          ? 'MINI-BOSS · GELOMBANG 3 / 5'
+          : `GELOMBANG ${this.wave} / 5`,
       monstersAlive: this.monsters.filter((m) => !m.dead && !m.isTrainingDummy).length,
       nearbyDownedUser,
       reviveProgress: this.reviveProgress,
@@ -2294,6 +2508,12 @@ export class AetherfallEngine {
         activeSeconds:
           this.dummyFirstHitMs > 0 ? Number(((Math.max(this.dummyLastHitMs, now) - this.dummyFirstHitMs) / 1000).toFixed(1)) : 0,
       },
+      radarData: {
+        arenaRadius: this.mode === 'lobby' ? 23 : 52,
+        player: { x: this.playerX, z: this.playerZ, rotY: this.playerRotY },
+        allies: alliesRadar,
+        enemies: enemiesRadar,
+      },
     });
   }
 
@@ -2309,6 +2529,8 @@ export class AetherfallEngine {
     this.clearBattleEntities();
     if (this.envHandle) this.envHandle.dispose();
     this.shadowTex.dispose();
+    this.runicTelegraphTex.dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

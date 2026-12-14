@@ -4,6 +4,7 @@ export interface PbrTextureSet {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  emissiveMap?: THREE.CanvasTexture;
 }
 
 function drawJaggedCrack(
@@ -18,11 +19,12 @@ function drawJaggedCrack(
   ctx.save();
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
+  ctx.lineCap = 'round';
   ctx.beginPath();
   let x = startX;
   let y = startY;
   ctx.moveTo(x, y);
-  const segs = 6;
+  const segs = 7;
   for (let i = 0; i < segs; i++) {
     const a = angle + (Math.random() - 0.5) * 0.85;
     x += Math.cos(a) * (length / segs);
@@ -36,7 +38,7 @@ function drawJaggedCrack(
 export function createPbrTextureSet(
   baseColor: string,
   accentColor: string,
-  pattern: 'cobble' | 'grass' | 'arcane' | 'crypt' | 'swamp' | 'cathedral' | 'metal' | 'cloth' | 'bark',
+  pattern: 'cobble' | 'grass' | 'arcane' | 'crypt' | 'swamp' | 'cathedral' | 'metal' | 'cloth' | 'bark' | 'lavaArmor',
   maxAnisotropy: number,
   repeatCount = 14
 ): PbrTextureSet {
@@ -56,6 +58,18 @@ export function createPbrTextureSet(
   roughCanvas.width = size;
   roughCanvas.height = size;
   const rCtx = roughCanvas.getContext('2d')!;
+
+  const hasEmissive = pattern === 'cathedral' || pattern === 'arcane' || pattern === 'lavaArmor';
+  let emissiveCanvas: HTMLCanvasElement | null = null;
+  let eCtx: CanvasRenderingContext2D | null = null;
+  if (hasEmissive) {
+    emissiveCanvas = document.createElement('canvas');
+    emissiveCanvas.width = size;
+    emissiveCanvas.height = size;
+    eCtx = emissiveCanvas.getContext('2d')!;
+    eCtx.fillStyle = '#000000';
+    eCtx.fillRect(0, 0, size, size);
+  }
 
   // Base fills
   aCtx.fillStyle = baseColor;
@@ -160,6 +174,16 @@ export function createPbrTextureSet(
       }
       aCtx.restore();
 
+      if (eCtx) {
+        eCtx.save();
+        eCtx.strokeStyle = pattern === 'cathedral' ? 'rgba(239, 68, 68, 0.35)' : 'rgba(56, 189, 248, 0.35)';
+        eCtx.lineWidth = 2.5;
+        eCtx.beginPath();
+        eCtx.arc(size / 2, size / 2, size * 0.36, 0, Math.PI * 2);
+        eCtx.stroke();
+        eCtx.restore();
+      }
+
       bCtx.save();
       bCtx.strokeStyle = '#383838';
       bCtx.lineWidth = 3;
@@ -169,16 +193,28 @@ export function createPbrTextureSet(
       bCtx.restore();
     }
 
-    // Organic fractures across flagstones
-    for (let i = 0; i < 22; i++) {
+    // Organic fractures across flagstones + glowing magma/arcane ember veins
+    const crackCount = pattern === 'cathedral' ? 32 : 22;
+    for (let i = 0; i < crackCount; i++) {
       const cx = Math.random() * size;
       const cy = Math.random() * size;
       const ang = Math.random() * Math.PI * 2;
-      const len = 26 + Math.random() * 55;
-      drawJaggedCrack(aCtx, cx, cy, len, ang, 'rgba(0,0,0,0.48)', 1.8);
-      drawJaggedCrack(bCtx, cx, cy, len, ang, '#1f1f1f', 2.4);
-      if (pattern === 'arcane' || pattern === 'cathedral') {
-        drawJaggedCrack(aCtx, cx + 1, cy + 1, len * 0.75, ang, accentColor, 1.1);
+      const len = 32 + Math.random() * 68;
+      drawJaggedCrack(aCtx, cx, cy, len, ang, 'rgba(0,0,0,0.52)', 2.0);
+      drawJaggedCrack(bCtx, cx, cy, len, ang, '#1c1c1c', 2.6);
+      if (pattern === 'cathedral') {
+        drawJaggedCrack(aCtx, cx + 0.5, cy + 0.5, len * 0.85, ang, '#fb923c', 1.5);
+        if (eCtx) {
+          drawJaggedCrack(eCtx, cx, cy, len * 0.92, ang, 'rgba(220, 38, 38, 0.72)', 5.2);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.88, ang, '#fb923c', 2.4);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.72, ang, '#fef08a', 0.95);
+        }
+      } else if (pattern === 'arcane') {
+        drawJaggedCrack(aCtx, cx + 1, cy + 1, len * 0.75, ang, accentColor, 1.2);
+        if (eCtx) {
+          drawJaggedCrack(eCtx, cx, cy, len * 0.8, ang, '#0284c7', 3.4);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.7, ang, '#bae6fd', 1.1);
+        }
       }
     }
   } else if (pattern === 'grass') {
@@ -296,6 +332,23 @@ export function createPbrTextureSet(
       aCtx.arc(mx, my, 22, 0, Math.PI * 2);
       aCtx.fill();
     }
+  } else if (pattern === 'lavaArmor') {
+    // Obsidian armor plates fractured with glowing molten lava fissures
+    rCtx.fillStyle = '#363636';
+    rCtx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 36; i++) {
+      const cx = Math.random() * size;
+      const cy = Math.random() * size;
+      const ang = Math.random() * Math.PI * 2;
+      const len = 38 + Math.random() * 90;
+      drawJaggedCrack(aCtx, cx, cy, len, ang, '#ef4444', 2.4);
+      drawJaggedCrack(bCtx, cx, cy, len, ang, '#181818', 3.4);
+      if (eCtx) {
+        drawJaggedCrack(eCtx, cx, cy, len, ang, 'rgba(220, 38, 38, 0.85)', 6.5);
+        drawJaggedCrack(eCtx, cx, cy, len * 0.94, ang, '#f97316', 3.0);
+        drawJaggedCrack(eCtx, cx, cy, len * 0.8, ang, '#fef08a', 1.2);
+      }
+    }
   }
 
   const configureTex = (canvas: HTMLCanvasElement, isColor: boolean) => {
@@ -314,7 +367,129 @@ export function createPbrTextureSet(
     map: configureTex(albedoCanvas, true),
     bumpMap: configureTex(bumpCanvas, false),
     roughnessMap: configureTex(roughCanvas, false),
+    emissiveMap: emissiveCanvas ? configureTex(emissiveCanvas, true) : undefined,
   };
+}
+
+export function createRunicTelegraphTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Outer crimson radial danger haze
+  const haze = ctx.createRadialGradient(cx, cy, size * 0.08, cx, cy, size * 0.49);
+  haze.addColorStop(0, 'rgba(220, 38, 38, 0.08)');
+  haze.addColorStop(0.65, 'rgba(220, 38, 38, 0.22)');
+  haze.addColorStop(0.92, 'rgba(239, 68, 68, 0.55)');
+  haze.addColorStop(1, 'rgba(239, 68, 68, 0)');
+  ctx.fillStyle = haze;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.49, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer crisp glowing circles
+  ctx.strokeStyle = '#ff6b6b';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.46, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.41, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, size * 0.28, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Geometric 8-point arcane runes & sigil spokes
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const x1 = cx + Math.cos(a) * size * 0.28;
+    const y1 = cy + Math.sin(a) * size * 0.28;
+    const x2 = cx + Math.cos(a) * size * 0.41;
+    const y2 = cy + Math.sin(a) * size * 0.41;
+
+    ctx.strokeStyle = '#fca5a5';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+
+    // Diamond glyph between rings
+    const midA = a + Math.PI / 8;
+    const gx = cx + Math.cos(midA) * size * 0.345;
+    const gy = cy + Math.sin(midA) * size * 0.345;
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.rotate(midA);
+    ctx.strokeStyle = '#fb923c';
+    ctx.lineWidth = 2.4;
+    ctx.strokeRect(-9, -9, 18, 18);
+    ctx.restore();
+  }
+
+  // Two interlocking rotated squares forming an ancient 8-star seal
+  for (let s = 0; s < 2; s++) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(s * (Math.PI / 4));
+    ctx.strokeStyle = 'rgba(252, 165, 165, 0.72)';
+    ctx.lineWidth = 2.4;
+    const half = size * 0.195;
+    ctx.strokeRect(-half, -half, half * 2, half * 2);
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createCrownEmblemTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle vertical royal cross
+  ctx.fillStyle = '#c8a96e';
+  ctx.fillRect(size * 0.45, size * 0.12, size * 0.1, size * 0.76);
+  ctx.fillRect(size * 0.2, size * 0.38, size * 0.6, size * 0.1);
+
+  // Royal crown silhouette in gold
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath();
+  ctx.moveTo(size * 0.24, size * 0.68);
+  ctx.lineTo(size * 0.2, size * 0.34);
+  ctx.lineTo(size * 0.36, size * 0.5);
+  ctx.lineTo(size * 0.5, size * 0.24);
+  ctx.lineTo(size * 0.64, size * 0.5);
+  ctx.lineTo(size * 0.8, size * 0.34);
+  ctx.lineTo(size * 0.76, size * 0.68);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#fde68a';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function createContactShadowTexture(): THREE.CanvasTexture {
@@ -331,5 +506,27 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+let cachedGlowParticleTex: THREE.CanvasTexture | null = null;
+
+export function getSoftGlowParticleTexture(): THREE.CanvasTexture {
+  if (cachedGlowParticleTex) return cachedGlowParticleTex;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.32, 'rgba(255,244,214,0.85)');
+  grad.addColorStop(0.7, 'rgba(255,200,120,0.22)');
+  grad.addColorStop(1, 'rgba(255,180,90,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedGlowParticleTex = tex;
   return tex;
 }

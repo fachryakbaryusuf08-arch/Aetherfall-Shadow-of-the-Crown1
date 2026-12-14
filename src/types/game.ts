@@ -154,6 +154,8 @@ export interface MonsterRuntime {
   enraged?: boolean;
   hitFlash: number;
   stunTimer: number;
+  stunGauge?: number;
+  maxStunGauge?: number;
   slowTimer: number;
   chillTimer?: number;
   burnTimer?: number;
@@ -178,6 +180,15 @@ export interface FloatingDamageText {
   screenY: number;
   kind: 'damage' | 'crit' | 'heal' | 'playerHit' | 'gold' | 'burn' | 'spark';
   isWeakness?: boolean;
+  element?: ElementType;
+}
+
+export interface QuickChatMessage {
+  id: string;
+  sender: string;
+  classType: ClassType;
+  text: string;
+  timestamp: number;
 }
 
 export interface RedeemCodeRecord {

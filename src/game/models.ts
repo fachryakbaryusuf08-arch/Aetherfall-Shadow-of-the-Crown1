@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CLASS_DEFINITIONS, RARITY_COLORS } from '../data/gameData';
-import { createPbrTextureSet } from './textures';
+import { createCrownEmblemTexture, createPbrTextureSet, getSoftGlowParticleTexture } from './textures';
 import type { ClassType, Rarity } from '../types/game';
 
 export interface HeroRig {
@@ -19,7 +19,9 @@ export interface HeroRig {
   rightShin: THREE.Group;
   cape: THREE.Group;
   capeMesh: THREE.Mesh;
+  capeRestZ?: Float32Array;
   weaponGroup: THREE.Group;
+  classAuraRing: THREE.Mesh;
   auraRing: THREE.Mesh | null;
   weaponLight: THREE.PointLight | null;
   shieldDome: THREE.Mesh;
@@ -34,6 +36,8 @@ let cachedMetalTex: ReturnType<typeof createPbrTextureSet> | null = null;
 let cachedClothTex: ReturnType<typeof createPbrTextureSet> | null = null;
 let cachedBarkTex: ReturnType<typeof createPbrTextureSet> | null = null;
 let cachedStoneTex: ReturnType<typeof createPbrTextureSet> | null = null;
+let cachedLavaArmorTex: ReturnType<typeof createPbrTextureSet> | null = null;
+let cachedCrownTex: THREE.CanvasTexture | null = null;
 
 function getSharedMaterialTextures() {
   if (!cachedMetalTex) {
@@ -48,7 +52,20 @@ function getSharedMaterialTextures() {
   if (!cachedStoneTex) {
     cachedStoneTex = createPbrTextureSet('#475569', '#1e293b', 'cobble', 4, 2);
   }
-  return { metal: cachedMetalTex, cloth: cachedClothTex, bark: cachedBarkTex, stone: cachedStoneTex };
+  if (!cachedLavaArmorTex) {
+    cachedLavaArmorTex = createPbrTextureSet('#101118', '#ef4444', 'lavaArmor', 4, 2);
+  }
+  if (!cachedCrownTex) {
+    cachedCrownTex = createCrownEmblemTexture();
+  }
+  return {
+    metal: cachedMetalTex,
+    cloth: cachedClothTex,
+    bark: cachedBarkTex,
+    stone: cachedStoneTex,
+    lavaArmor: cachedLavaArmorTex,
+    crownTex: cachedCrownTex,
+  };
 }
 
 function createSculptedSwordGeometry(length: number, width: number): THREE.ExtrudeGeometry {
@@ -98,7 +115,7 @@ function createPleatedCapeGeometry(width: number, height: number, tattered: bool
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
-    const normY = 0.5 - y / height; // 0 at top, 1 at bottom hem
+    const normY = Math.max(0, Math.min(1, 0.5 - y / height)); // 0 at top, 1 at bottom hem
     // Flair wider toward bottom + organic vertical cloth folds
     const flare = 1 + normY * 0.38;
     pos.setX(i, x * flare);
@@ -195,26 +212,26 @@ export function createHeroCharacterRig(
       ? 0x1e1b4b
       : 0x065f46;
 
-  // PBR Steel Armor (metalness: 0.85, roughness: 0.22 + anisotropy & clearcoat sheen)
+  // PBR Steel Armor (metalness: 0.9, roughness: 0.2 + anisotropy & clearcoat sheen)
   const armorMat = new THREE.MeshPhysicalMaterial({
     color: plateColor,
-    metalness: classType === 'Arcanist' ? 0.32 : 0.85,
-    roughness: classType === 'Arcanist' ? 0.52 : 0.22,
-    clearcoat: classType === 'Arcanist' ? 0.15 : 0.35,
-    clearcoatRoughness: 0.2,
-    anisotropy: 0.65,
+    metalness: classType === 'Arcanist' ? 0.36 : 0.9,
+    roughness: classType === 'Arcanist' ? 0.48 : 0.2,
+    clearcoat: classType === 'Arcanist' ? 0.18 : 0.46,
+    clearcoatRoughness: 0.16,
+    anisotropy: 0.72,
     bumpMap: shared.metal.bumpMap,
-    bumpScale: 0.018,
+    bumpScale: 0.02,
     roughnessMap: shared.metal.roughnessMap,
   });
 
   const trimMat = new THREE.MeshPhysicalMaterial({
     color: trimColor,
-    metalness: 0.92,
-    roughness: 0.18,
-    clearcoat: 0.4,
+    metalness: 0.94,
+    roughness: 0.16,
+    clearcoat: 0.5,
     bumpMap: shared.metal.bumpMap,
-    bumpScale: 0.012,
+    bumpScale: 0.014,
   });
 
   const darkUnderMat = new THREE.MeshStandardMaterial({
@@ -335,12 +352,17 @@ export function createHeroCharacterRig(
     torso.add(collar);
   }
 
-  // Draped Pleated Cape attached to upper back
+  // Draped Pleated Cape attached to upper back with stored rest Z for dynamic wave animation
   const cape = new THREE.Group();
   cape.position.set(0, 0.49, -0.19);
   torso.add(cape);
 
-  const capeGeo = createPleatedCapeGeometry(0.56, 1.04, classType === 'Shadowblade');
+  const capeGeo = createPleatedCapeGeometry(0.62, 1.12, classType === 'Shadowblade');
+  const capePos = capeGeo.attributes.position as THREE.BufferAttribute;
+  const capeRestZ = new Float32Array(capePos.count);
+  for (let i = 0; i < capePos.count; i++) {
+    capeRestZ[i] = capePos.getZ(i);
+  }
   const capeMesh = new THREE.Mesh(capeGeo, clothMat);
   capeMesh.rotation.x = 0.12;
   capeMesh.castShadow = true;
@@ -420,24 +442,38 @@ export function createHeroCharacterRig(
     head.add(halo);
   }
 
-  // Articulated Arms (Shoulder Pauldron + Upper Arm + Forearm + Gauntlet)
+  // Articulated Arms (Multi-Layered Engraved Pauldron + Upper Arm + Forearm + Gauntlet)
   const makeArticulatedArm = (side: -1 | 1) => {
     const arm = new THREE.Group();
     arm.position.set(side * 0.34, 0.47, 0);
 
     const pauldron = new THREE.Mesh(
-      new THREE.SphereGeometry(0.14, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.6),
+      new THREE.SphereGeometry(0.15, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
       armorMat
     );
-    pauldron.position.set(side * 0.03, 0.02, 0);
-    pauldron.rotation.z = -side * 0.35;
+    pauldron.position.set(side * 0.035, 0.025, 0);
+    pauldron.rotation.z = -side * 0.36;
     pauldron.castShadow = true;
     arm.add(pauldron);
 
-    const pTrim = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.016, 6, 18, Math.PI), trimMat);
-    pTrim.position.set(side * 0.03, 0.01, 0);
+    // Second overlapping articulated lame & engraved trim crest
+    const lowerLame = new THREE.Mesh(
+      new THREE.SphereGeometry(0.128, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.48),
+      armorMat
+    );
+    lowerLame.position.set(side * 0.055, -0.055, 0);
+    lowerLame.rotation.z = -side * 0.46;
+    arm.add(lowerLame);
+
+    const pTrim = new THREE.Mesh(new THREE.TorusGeometry(0.146, 0.017, 6, 20, Math.PI), trimMat);
+    pTrim.position.set(side * 0.035, 0.015, 0);
     pTrim.rotation.y = Math.PI / 2;
     arm.add(pTrim);
+
+    const ridgeCrest = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.055, 0.22), trimMat);
+    ridgeCrest.position.set(side * 0.04, 0.145, 0);
+    ridgeCrest.rotation.z = -side * 0.3;
+    arm.add(ridgeCrest);
 
     const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.058, 0.27, 10), darkUnderMat);
     upperArm.position.y = -0.14;
@@ -530,27 +566,43 @@ export function createHeroCharacterRig(
   if (classType === 'Paladin') {
     const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.26, 8), darkUnderMat);
     weaponGroup.add(hilt);
-    const guard = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.022, 6, 12, Math.PI), trimMat);
+    const guard = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.024, 6, 14, Math.PI), trimMat);
     guard.position.y = 0.22;
     guard.rotation.z = Math.PI;
     weaponGroup.add(guard);
-    const blade = new THREE.Mesh(createSculptedSwordGeometry(1.08, 0.13), weaponBladeMat);
+    const blade = new THREE.Mesh(createSculptedSwordGeometry(1.14, 0.14), weaponBladeMat);
     blade.position.y = 0.15;
     blade.castShadow = true;
     weaponGroup.add(blade);
+    const fuller = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.86, 0.036), trimMat);
+    fuller.position.y = 0.64;
+    weaponGroup.add(fuller);
 
-    // Sculpted beveled heraldic kite shield on left forearm
+    // Large Sculpted Heraldic Kite Shield with Embossed Royal Crown Emblem
     const shield = new THREE.Group();
-    shield.position.set(-0.08, -0.18, 0.1);
+    shield.position.set(-0.09, -0.18, 0.11);
     shield.rotation.y = -Math.PI / 2 + 0.28;
+    shield.scale.setScalar(1.16);
     const shieldBody = new THREE.Mesh(createKiteShieldGeometry(), armorMat);
     shieldBody.castShadow = true;
     shield.add(shieldBody);
-    const shieldBoss = new THREE.Mesh(new THREE.OctahedronGeometry(0.1, 0), weaponBladeMat);
-    shieldBoss.position.z = 0.045;
+    const crestPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.38, 0.44),
+      new THREE.MeshStandardMaterial({
+        map: shared.crownTex,
+        metalness: 0.78,
+        roughness: 0.26,
+        emissive: new THREE.Color(0xc8a96e),
+        emissiveIntensity: 0.22,
+      })
+    );
+    crestPlate.position.set(0, 0.02, 0.043);
+    shield.add(crestPlate);
+    const shieldBoss = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), weaponBladeMat);
+    shieldBoss.position.set(0, -0.14, 0.055);
     shield.add(shieldBoss);
-    const shieldTrim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.018, 6, 16), trimMat);
-    shieldTrim.position.z = 0.04;
+    const shieldTrim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.02, 6, 18), trimMat);
+    shieldTrim.position.z = 0.044;
     shield.add(shieldTrim);
     leftForearm.add(shield);
   } else if (classType === 'Shadowblade') {
@@ -650,9 +702,11 @@ export function createHeroCharacterRig(
     pGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const pMat = new THREE.PointsMaterial({
       color: weaponRarity === 'Legendary' ? 0xfbbf24 : 0xc084fc,
-      size: weaponRarity === 'Legendary' ? 0.11 : 0.08,
+      map: getSoftGlowParticleTexture(),
+      size: weaponRarity === 'Legendary' ? 0.18 : 0.13,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     rarityParticles = new THREE.Points(pGeo, pMat);
@@ -688,6 +742,22 @@ export function createHeroCharacterRig(
   buffRing.visible = false;
   root.add(buffRing);
 
+  // Class Signature Magic Aura Ring (always active on local hero & squadmates)
+  const classAuraRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.52, 0.61, 32),
+    new THREE.MeshBasicMaterial({
+      color: cls.accentColor,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  classAuraRing.rotation.x = -Math.PI / 2;
+  classAuraRing.position.y = 0.035;
+  root.add(classAuraRing);
+
   return {
     root,
     pelvis,
@@ -704,7 +774,9 @@ export function createHeroCharacterRig(
     rightShin,
     cape,
     capeMesh,
+    capeRestZ,
     weaponGroup,
+    classAuraRing,
     auraRing,
     weaponLight,
     shieldDome,
@@ -857,6 +929,24 @@ export function animateHeroRig(
     rig.rightForearm.rotation.x = THREE.MathUtils.lerp(rig.rightForearm.rotation.x, -0.3, alpha);
   }
 
+  // Dynamic billowing cloth wave on cape hem
+  if (rig.capeRestZ) {
+    const pos = rig.capeMesh.geometry.attributes.position as THREE.BufferAttribute;
+    const waveAmp = isDashing ? 0.16 : 0.038 + moveSpeedFactor * 0.095;
+    const waveFreq = isDashing ? 14 : 4.2 + moveSpeedFactor * 6.5;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const normY = Math.min(1, Math.max(0, -y / 1.12));
+      if (normY > 0.14) {
+        const x = pos.getX(i);
+        const ripple = Math.sin(elapsed * waveFreq - normY * 3.8 + x * 4.5) * waveAmp * normY;
+        pos.setZ(i, rig.capeRestZ[i] + ripple);
+      }
+    }
+    pos.needsUpdate = true;
+  }
+
+  rig.classAuraRing.rotation.z -= dt * 0.85;
   if (rig.auraRing) rig.auraRing.rotation.z += dt * 1.1;
   if (rig.rarityParticles) rig.rarityParticles.rotation.y += dt * 1.4;
 
@@ -873,6 +963,9 @@ export interface MonsterMeshRig {
   enrageAura?: THREE.Mesh;
   mainMaterial?: THREE.MeshStandardMaterial;
   accentMaterial?: THREE.MeshStandardMaterial;
+  wingMaterial?: THREE.MeshStandardMaterial;
+  coreMaterial?: THREE.MeshStandardMaterial;
+  bladeMaterial?: THREE.MeshStandardMaterial;
   isBoss: boolean;
   isTrainingDummy?: boolean;
 }
@@ -1087,6 +1180,10 @@ export function createMonsterMeshRig(
   let rightLimb: THREE.Object3D = new THREE.Group();
   let wingsGroup: THREE.Group | undefined;
 
+  let coreMaterial: THREE.MeshStandardMaterial | undefined;
+  let wingMaterial: THREE.MeshStandardMaterial | undefined;
+  let bladeMaterial: THREE.MeshStandardMaterial | undefined;
+
   if (kind === 'treant') {
     // Boss 1: Elder Treant — curved gnarled TubeGeometry roots, thorny trunk, glowing heartwood crystal, mossy canopy & antlers
     for (let r = 0; r < 5; r++) {
@@ -1151,128 +1248,159 @@ export function createMonsterMeshRig(
     rightLimb.castShadow = true;
     body.add(leftLimb, rightLimb);
   } else if (kind === 'malakor') {
-    // Final Boss: Malakor, The Fallen King — curved horns, wide scalloped demon bat wings, spiked armor & colossal flaming sword!
-    [-0.38, 0.38].forEach((lx) => {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.16, 1.55, 8), mainMat);
-      leg.position.set(lx, 0.78, 0);
+    // Final Boss: Malakor, The Fallen King — obsidian lava-cracked plate armor, curved demon horns, wide crimson-veined bat wings & colossal flaming greatsword
+    const lavaArmorMat = new THREE.MeshStandardMaterial({
+      map: shared.lavaArmor.map,
+      bumpMap: shared.lavaArmor.bumpMap,
+      bumpScale: 0.05,
+      roughnessMap: shared.lavaArmor.roughnessMap,
+      emissiveMap: shared.lavaArmor.emissiveMap,
+      emissive: new THREE.Color(0xff4500),
+      emissiveIntensity: 1.3,
+      metalness: 0.78,
+      roughness: 0.28,
+    });
+    // Replace mainMaterial reference for Enrage scaling
+    mainMat.emissiveMap = shared.lavaArmor.emissiveMap ?? null;
+    mainMat.emissive = new THREE.Color(0xff4500);
+    mainMat.emissiveIntensity = 1.25;
+
+    [-0.4, 0.4].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.17, 1.58, 10), lavaArmorMat);
+      leg.position.set(lx, 0.79, 0);
       leg.castShadow = true;
       body.add(leg);
+      const knee = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.36, 6), accentMat);
+      knee.position.set(lx, 0.92, 0.22);
+      knee.rotation.x = Math.PI * 0.35;
+      body.add(knee);
     });
 
-    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.5, 1.65, 10), mainMat);
-    chest.position.y = 2.25;
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.52, 1.72, 12), lavaArmorMat);
+    chest.position.y = 2.28;
+    chest.scale.set(1.12, 1, 0.88);
     chest.castShadow = true;
     body.add(chest);
 
-    const core = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.28, 0),
-      new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xef4444, emissiveIntensity: 1.9 })
-    );
-    core.position.set(0, 2.4, 0.72);
+    coreMaterial = new THREE.MeshStandardMaterial({
+      color: 0xfb923c,
+      emissive: 0xef4444,
+      emissiveIntensity: 2.35,
+      roughness: 0.2,
+    });
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.34, 0), coreMaterial);
+    core.position.set(0, 2.42, 0.74);
+    core.scale.set(1.0, 1.35, 0.55);
     body.add(core);
 
     const capeMat = new THREE.MeshPhysicalMaterial({
-      color: 0x5c0a14,
+      color: 0x450a0a,
       roughness: 0.85,
       sheen: 0.5,
       bumpMap: shared.cloth.bumpMap,
       bumpScale: 0.03,
       side: THREE.DoubleSide,
     });
-    const cape = new THREE.Mesh(createPleatedCapeGeometry(1.6, 2.4, true), capeMat);
-    cape.position.set(0, 2.9, -0.62);
+    const cape = new THREE.Mesh(createPleatedCapeGeometry(1.75, 2.5, true), capeMat);
+    cape.position.set(0, 2.92, -0.64);
     cape.rotation.x = 0.16;
     body.add(cape);
 
-    const head = new THREE.Mesh(createRoughRockGeometry(0.42, 1, 9), mainMat);
-    head.position.y = 3.4;
+    const head = new THREE.Mesh(createRoughRockGeometry(0.45, 1, 9), lavaArmorMat);
+    head.position.y = 3.45;
     head.castShadow = true;
     body.add(head);
 
-    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.065, 8, 16), accentMat);
+    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.072, 8, 16), accentMat);
     crown.rotation.x = Math.PI / 2;
-    crown.position.y = 3.75;
+    crown.position.y = 3.78;
     body.add(crown);
 
     [-1, 1].forEach((side) => {
       const hornCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 0.24, 3.65, 0),
-        new THREE.Vector3(side * 0.65, 4.1, -0.1),
-        new THREE.Vector3(side * 0.92, 4.65, 0.15),
+        new THREE.Vector3(side * 0.24, 3.68, 0),
+        new THREE.Vector3(side * 0.72, 4.18, -0.1),
+        new THREE.Vector3(side * 1.05, 4.78, 0.18),
       ]);
-      const horn = new THREE.Mesh(new THREE.TubeGeometry(hornCurve, 10, 0.09, 7, false), accentMat);
+      const horn = new THREE.Mesh(new THREE.TubeGeometry(hornCurve, 10, 0.095, 7, false), accentMat);
       body.add(horn);
     });
 
-    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.085), eyeMat);
-    e1.position.set(-0.15, 3.45, 0.36);
+    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.095), eyeMat);
+    e1.position.set(-0.16, 3.48, 0.38);
     const e2 = e1.clone();
-    e2.position.x = 0.15;
+    e2.position.x = 0.16;
     body.add(e1, e2);
     eyeMeshes.push(e1, e2);
 
-    // Wide Sculpted Scalloped Demon Bat Wings
+    // Wide Sculpted Scalloped Demon Bat Wings with Crimson Vein Glow
     wingsGroup = new THREE.Group();
-    wingsGroup.position.set(0, 2.75, -0.42);
+    wingsGroup.position.set(0, 2.8, -0.44);
     body.add(wingsGroup);
-    const wingMembraneMat = new THREE.MeshStandardMaterial({
+    wingMaterial = new THREE.MeshStandardMaterial({
       color: 0x26080d,
-      roughness: 0.68,
-      metalness: 0.18,
-      emissive: 0x5c0a14,
-      emissiveIntensity: 0.48,
+      roughness: 0.64,
+      metalness: 0.22,
+      emissive: 0x991b1b,
+      emissiveIntensity: 0.68,
       side: THREE.DoubleSide,
     });
-    const wingGeo = createScallopedWingGeometry(2.6, 1.9);
+    const wingGeo = createScallopedWingGeometry(3.05, 2.15);
     [-1, 1].forEach((side) => {
       const wingArm = new THREE.Group();
-      wingArm.position.x = side * 0.35;
+      wingArm.position.x = side * 0.38;
       wingArm.rotation.y = side * 0.26;
 
-      const membrane = new THREE.Mesh(wingGeo, wingMembraneMat);
+      const membrane = new THREE.Mesh(wingGeo, wingMaterial!);
       membrane.scale.x = side;
       membrane.castShadow = true;
       wingArm.add(membrane);
 
       const boneCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(side * 1.15, 0.92, 0.05),
-        new THREE.Vector3(side * 2.55, 0.58, 0.02),
+        new THREE.Vector3(side * 1.35, 1.05, 0.05),
+        new THREE.Vector3(side * 2.95, 0.65, 0.02),
       ]);
-      const wingBone = new THREE.Mesh(new THREE.TubeGeometry(boneCurve, 8, 0.065, 6, false), mainMat);
+      const wingBone = new THREE.Mesh(new THREE.TubeGeometry(boneCurve, 8, 0.072, 6, false), lavaArmorMat);
       wingArm.add(wingBone);
 
       wingsGroup!.add(wingArm);
     });
 
     leftLimb = new THREE.Group();
-    leftLimb.position.set(-0.98, 2.8, 0);
-    const lPauldron = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), accentMat);
-    const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 1.4, 8), mainMat);
-    lArm.position.y = -0.7;
-    leftLimb.add(lPauldron, lArm);
+    leftLimb.position.set(-1.05, 2.84, 0);
+    const lPauldron = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), lavaArmorMat);
+    const lSpike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.52, 6), accentMat);
+    lSpike.position.set(-0.22, 0.34, 0);
+    lSpike.rotation.z = 0.55;
+    const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.16, 1.45, 8), lavaArmorMat);
+    lArm.position.y = -0.72;
+    leftLimb.add(lPauldron, lSpike, lArm);
 
     rightLimb = new THREE.Group();
-    rightLimb.position.set(0.98, 2.8, 0);
-    const rPauldron = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), accentMat);
-    const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 1.4, 8), mainMat);
-    rArm.position.y = -0.7;
+    rightLimb.position.set(1.05, 2.84, 0);
+    const rPauldron = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), lavaArmorMat);
+    const rSpike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.52, 6), accentMat);
+    rSpike.position.set(0.22, 0.34, 0);
+    rSpike.rotation.z = -0.55;
+    const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.16, 1.45, 8), lavaArmorMat);
+    rArm.position.y = -0.72;
 
-    const bladeMat = new THREE.MeshStandardMaterial({
+    bladeMaterial = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       emissive: 0xdc2626,
-      emissiveIntensity: 1.75,
+      emissiveIntensity: 2.05,
       metalness: 0.72,
       roughness: 0.18,
     });
-    const colossalBlade = new THREE.Mesh(createSculptedSwordGeometry(3.2, 0.34), bladeMat);
-    colossalBlade.position.set(0, -1.2, 0.2);
+    const colossalBlade = new THREE.Mesh(createSculptedSwordGeometry(3.45, 0.38), bladeMaterial);
+    colossalBlade.position.set(0, -1.25, 0.22);
     colossalBlade.rotation.x = Math.PI / 2 - 0.18;
-    rightLimb.add(rPauldron, rArm, colossalBlade);
+    rightLimb.add(rPauldron, rSpike, rArm, colossalBlade);
 
     if (enableLights) {
-      const swordLight = new THREE.PointLight(0xef4444, 3.8, 15, 1.8);
-      swordLight.position.set(0, -1.2, 1.8);
+      const swordLight = new THREE.PointLight(0xef4444, 4.2, 17, 1.7);
+      swordLight.position.set(0, -1.25, 1.9);
       rightLimb.add(swordLight);
     }
 
@@ -1564,6 +1692,9 @@ export function createMonsterMeshRig(
     enrageAura,
     mainMaterial: mainMat,
     accentMaterial: accentMat,
+    wingMaterial,
+    coreMaterial,
+    bladeMaterial,
     isBoss,
   };
 }
