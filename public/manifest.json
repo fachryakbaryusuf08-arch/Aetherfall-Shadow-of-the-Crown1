@@ -1,6 +1,7 @@
 {
   "name": "Aetherfall: Shadow of the Crown",
   "short_name": "Aetherfall",
+  "description": "3D Third-Person Multiplayer Action RPG",
   "start_url": "/",
   "display": "fullscreen",
   "orientation": "landscape",
@@ -8,8 +9,13 @@
   "theme_color": "#0c0e14",
   "icons": [
     {
-      "src": "https://aetherfal.vercel.app/favicon.ico",
+      "src": "https://dbiyltlybzxzqdzoedmh.supabase.co/storage/v1/object/public/game-assets/resizefile_file_000000004d388211bac2622a3391d9de%20(1).png",
       "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "https://dbiyltlybzxzqdzoedmh.supabase.co/storage/v1/object/public/game-assets/resizefile_file_000000004d388211bac2622a3391d9de%20(1).png",
+      "sizes": "512x512",
       "type": "image/png"
     }
   ]
