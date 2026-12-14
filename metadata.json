@@ -1,0 +1,8 @@
+{
+  "name": "Remix Aetherfall: Shadow of the Crown",
+  "description": "3D Third-Person Multiplayer Action RPG dengan 4 Class, Mystic Gacha, Toko Blacksmith, 5 Map Progresi, dan Co-op Real-Time hingga 4 Pemain.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

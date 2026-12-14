@@ -1,0 +1,213 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html, body, #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #080a0f;
+    color: #f5f5f4;
+    touch-action: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes floatDamage {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(0.95);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -14px) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -46px) scale(0.92);
+  }
+}
+
+.animate-float-damage {
+  animation: floatDamage 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes floatCritDamage {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 4px) scale(0.7);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(calc(-50% - 4px), -14px) scale(1.68) rotate(-2deg);
+  }
+  28% {
+    opacity: 1;
+    transform: translate(calc(-50% + 4px), -18px) scale(1.58) rotate(2deg);
+  }
+  42% {
+    opacity: 1;
+    transform: translate(-50%, -22px) scale(1.62) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -56px) scale(1.35);
+  }
+}
+
+.animate-float-crit {
+  animation: floatCritDamage 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes lowHpVignette {
+  0%, 100% {
+    opacity: 0.42;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  38% {
+    opacity: 0.56;
+  }
+  56% {
+    opacity: 0.95;
+  }
+}
+
+.animate-low-hp-vignette {
+  animation: lowHpVignette 1.35s ease-in-out infinite;
+}
+
+@keyframes skillReadyPulse {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.85);
+  }
+  45% {
+    transform: scale(1.13);
+    box-shadow: 0 0 22px 6px rgba(251, 191, 36, 0.55);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.animate-skill-ready {
+  animation: skillReadyPulse 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes chestShake {
+  0% { transform: translate(0, 0) rotate(0deg) scale(1); }
+  12% { transform: translate(-3px, 1px) rotate(-1.6deg) scale(1.01); }
+  25% { transform: translate(4px, -2px) rotate(1.8deg) scale(1.02); }
+  37% { transform: translate(-5px, 2px) rotate(-2.4deg) scale(1.03); }
+  50% { transform: translate(6px, -2px) rotate(2.6deg) scale(1.05); }
+  65% { transform: translate(-7px, 3px) rotate(-3.2deg) scale(1.07); }
+  80% { transform: translate(8px, -3px) rotate(3.4deg) scale(1.09); }
+  92% { transform: translate(-7px, 2px) rotate(-2.8deg) scale(1.11); }
+  100% { transform: translate(0, 0) rotate(0deg) scale(1.12); }
+}
+
+.animate-chest-shake {
+  animation: chestShake 1.45s ease-in forwards;
+}
+
+@keyframes mysticParticleRise {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.5);
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-96px) scale(1.2);
+  }
+}
+
+.animate-mystic-particle {
+  animation: mysticParticleRise 1.2s ease-out infinite;
+}
+
+@keyframes lightningFlash {
+  0%, 100% { opacity: 0.05; }
+  14% { opacity: 0.95; }
+  22% { opacity: 0.15; }
+  30% { opacity: 0.85; }
+  48% { opacity: 0.1; }
+  66% { opacity: 0.95; }
+}
+
+.animate-lightning-flash {
+  animation: lightningFlash 1.1s ease-in-out infinite;
+}
+
+@keyframes cardRevealPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.75) rotateY(70deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.05) rotateY(-6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotateY(0deg);
+  }
+}
+
+.animate-card-reveal {
+  animation: cardRevealPop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes rotatePhone {
+  0%, 15% {
+    transform: rotate(0deg);
+  }
+  45%, 70% {
+    transform: rotate(-90deg);
+  }
+  90%, 100% {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-rotate-phone {
+  animation: rotatePhone 2.4s ease-in-out infinite;
+}
+
+/* Custom subtle scrollbars for modals */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 18, 25, 0.6);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(217, 160, 68, 0.35);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(217, 160, 68, 0.6);
+}
