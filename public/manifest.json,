@@ -1,0 +1,16 @@
+{
+  "name": "Aetherfall: Shadow of the Crown",
+  "short_name": "Aetherfall",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0c0e14",
+  "theme_color": "#0c0e14",
+  "icons": [
+    {
+      "src": "https://aetherfal.vercel.app/favicon.ico",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}
