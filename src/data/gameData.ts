@@ -305,9 +305,36 @@ export interface MapDefinition {
   description: string;
   recommendedLevel: number;
   weaknessElement: ElementType;
-  monsters: { kind: string; name: string; hp: number; atk: number; speed: number; radius: number; isDark?: boolean }[];
-  miniBoss: { kind: string; name: string; title: string; hp: number; atk: number; speed: number; radius: number; isDark?: boolean };
-  boss: { kind: string; name: string; title: string; hp: number; atk: number; speed: number; radius: number; isDark?: boolean };
+  monsters: {
+    kind: string;
+    name: string;
+    hp: number;
+    atk: number;
+    speed: number;
+    radius: number;
+    isDark?: boolean;
+    isRanged?: boolean;
+  }[];
+  miniBoss: {
+    kind: string;
+    name: string;
+    title: string;
+    hp: number;
+    atk: number;
+    speed: number;
+    radius: number;
+    isDark?: boolean;
+  };
+  boss: {
+    kind: string;
+    name: string;
+    title: string;
+    hp: number;
+    atk: number;
+    speed: number;
+    radius: number;
+    isDark?: boolean;
+  };
   skyHex: number;
   fogHex: number;
   fogDensity: number;
@@ -318,6 +345,8 @@ export interface MapDefinition {
   sunIntensity: number;
   hasPoisonHazards?: boolean;
   hasLightning?: boolean;
+  hasIceFloor?: boolean;
+  hasLavaHazards?: boolean;
   rewardGold: number;
   rewardExp: number;
 }
@@ -328,15 +357,15 @@ export const MAP_DEFINITIONS: MapDefinition[] = [
     name: 'Sunlit Vale',
     subtitle: 'Lembah Matahari High Fantasy',
     theme: 'High Fantasy',
-    description: 'Padang rumput hijau cerah & hutan kuno yang kini dijaga pasukan monster liar lebih luas.',
+    description: 'Padang rumput cerah & hutan kuno yang dijaga kawanan Goblin agresif, Dire Wolf, dan Elder Treant.',
     recommendedLevel: 1,
     weaknessElement: 'Fire',
     monsters: [
-      { kind: 'goblin', name: 'Goblin Scout', hp: 230, atk: 25, speed: 4.3, radius: 0.7 },
-      { kind: 'wolf', name: 'Dire Wolf', hp: 320, atk: 33, speed: 5.4, radius: 0.8 },
+      { kind: 'goblin', name: 'Goblin Raider', hp: 460, atk: 215, speed: 5.0, radius: 0.72 },
+      { kind: 'wolf', name: 'Dire Wolf', hp: 560, atk: 245, speed: 6.2, radius: 0.82 },
     ],
-    miniBoss: { kind: 'wolf', name: 'Alpha Dire Packleader', title: 'Mini-Boss Gelombang 3', hp: 1050, atk: 52, speed: 5.2, radius: 1.35 },
-    boss: { kind: 'treant', name: 'Elder Treant', title: 'Guardian of the Ancient Grove', hp: 2650, atk: 74, speed: 3.2, radius: 2.0 },
+    miniBoss: { kind: 'wolf', name: 'Alpha Dire Packleader', title: 'Mini-Boss Gelombang 3', hp: 1950, atk: 320, speed: 6.0, radius: 1.35 },
+    boss: { kind: 'treant', name: 'Elder Treant', title: 'Guardian of the Ancient Grove', hp: 5200, atk: 410, speed: 3.9, radius: 2.0 },
     skyHex: 0x7cb9e8,
     fogHex: 0x8ec5ea,
     fogDensity: 0.009,
@@ -353,15 +382,15 @@ export const MAP_DEFINITIONS: MapDefinition[] = [
     name: 'Aetherium Citadel',
     subtitle: 'Benteng Kristal Melayang',
     theme: 'High Fantasy',
-    description: 'Reruntuhan benteng angkasa penuh kristal sihir biru & penjaga arcane purba.',
-    recommendedLevel: 4,
+    description: 'Reruntuhan benteng angkasa penuh kristal sihir biru, golem batu & penyihir udara jarak jauh.',
+    recommendedLevel: 3,
     weaknessElement: 'Lightning',
     monsters: [
-      { kind: 'golem', name: 'Arcane Golem', hp: 560, atk: 56, speed: 3.5, radius: 1.05 },
-      { kind: 'wyvern', name: 'Sky Wyvern', hp: 480, atk: 64, speed: 5.8, radius: 0.95 },
+      { kind: 'golem', name: 'Arcane Golem', hp: 960, atk: 310, speed: 4.1, radius: 1.05 },
+      { kind: 'wyvern', name: 'Sky Wyvern', hp: 840, atk: 345, speed: 6.1, radius: 0.95, isRanged: true },
     ],
-    miniBoss: { kind: 'golem', name: 'Aether Construct', title: 'Mini-Boss Gelombang 3', hp: 2250, atk: 88, speed: 3.7, radius: 1.55 },
-    boss: { kind: 'sentinel', name: 'Astral Sentinel', title: 'Warden of the Floating Spire', hp: 5400, atk: 122, speed: 3.7, radius: 2.1 },
+    miniBoss: { kind: 'golem', name: 'Aether Construct', title: 'Mini-Boss Gelombang 3', hp: 3900, atk: 470, speed: 4.3, radius: 1.55 },
+    boss: { kind: 'sentinel', name: 'Astral Sentinel', title: 'Warden of the Floating Spire', hp: 9800, atk: 590, speed: 4.2, radius: 2.1 },
     skyHex: 0x1e2c54,
     fogHex: 0x26396b,
     fogDensity: 0.0095,
@@ -375,69 +404,146 @@ export const MAP_DEFINITIONS: MapDefinition[] = [
   },
   {
     id: 3,
+    name: 'Frostpeak Sanctum',
+    subtitle: 'Puncak Salju & Kuil Es Abadi',
+    theme: 'High Fantasy',
+    description: 'Puncak gunung es berbadai salju dengan lantai licin yang menuntut kelincahan menghadapi Glacial Valkyrie.',
+    recommendedLevel: 6,
+    weaknessElement: 'Fire',
+    monsters: [
+      { kind: 'wolf', name: 'Frostfang Wolf', hp: 1550, atk: 420, speed: 6.4, radius: 0.88 },
+      { kind: 'wyvern', name: 'Glacial Harpy', hp: 1420, atk: 465, speed: 5.7, radius: 0.95, isRanged: true },
+    ],
+    miniBoss: { kind: 'golem', name: 'Permafrost Colossus', title: 'Mini-Boss Gelombang 3', hp: 6400, atk: 620, speed: 4.2, radius: 1.6 },
+    boss: { kind: 'valkyrie', name: 'Glacial Valkyrie', title: 'Empress of the Frozen Spire', hp: 16500, atk: 780, speed: 4.8, radius: 2.05 },
+    skyHex: 0x93c5fd,
+    fogHex: 0xbfe3fb,
+    fogDensity: 0.012,
+    groundColor: '#47657d',
+    groundAccent: '#bae6fd',
+    ambientHex: 0xe0f2fe,
+    sunHex: 0xf8fafc,
+    sunIntensity: 1.85,
+    hasIceFloor: true,
+    rewardGold: 4400,
+    rewardExp: 2300,
+  },
+  {
+    id: 4,
     name: 'Whispering Catacombs',
     subtitle: 'Katakombe Bisikan Kegelapan',
     theme: 'Transisi Dark Fantasy',
-    description: 'Lorong bawah tanah dingin diterangi obor dinding dengan pasukan tengkorak bangkit.',
-    recommendedLevel: 8,
+    description: 'Lorong bawah tanah dingin diterangi obor dinding dengan pasukan tengkorak bangkit & Bone Sovereign.',
+    recommendedLevel: 9,
     weaknessElement: 'Light',
     monsters: [
-      { kind: 'skeleton', name: 'Skeleton Knight', hp: 860, atk: 88, speed: 4.1, radius: 0.85, isDark: true },
-      { kind: 'ghoul', name: 'Undead Ghoul', hp: 780, atk: 96, speed: 5.5, radius: 0.8, isDark: true },
+      { kind: 'skeleton', name: 'Skeleton Knight', hp: 2450, atk: 540, speed: 4.7, radius: 0.85, isDark: true },
+      { kind: 'ghoul', name: 'Undead Ghoul', hp: 2200, atk: 590, speed: 6.0, radius: 0.82, isDark: true },
     ],
-    miniBoss: { kind: 'skeleton', name: 'Crypt Executioner', title: 'Mini-Boss Gelombang 3', hp: 3600, atk: 138, speed: 4.3, radius: 1.45, isDark: true },
-    boss: { kind: 'sovereign', name: 'Bone Sovereign', title: 'Monarch of the Crypt', hp: 9800, atk: 175, speed: 3.9, radius: 2.15, isDark: true },
+    miniBoss: { kind: 'skeleton', name: 'Crypt Executioner', title: 'Mini-Boss Gelombang 3', hp: 9800, atk: 790, speed: 4.8, radius: 1.45, isDark: true },
+    boss: { kind: 'sovereign', name: 'Bone Sovereign', title: 'Monarch of the Crypt', hp: 26000, atk: 980, speed: 4.4, radius: 2.15, isDark: true },
     skyHex: 0x0f121a,
     fogHex: 0x151926,
-    fogDensity: 0.017,
+    fogDensity: 0.016,
     groundColor: '#242731',
     groundAccent: '#4b5563',
     ambientHex: 0x64748b,
     sunHex: 0xfdba74,
-    sunIntensity: 1.15,
-    rewardGold: 5600,
-    rewardExp: 2950,
+    sunIntensity: 1.25,
+    rewardGold: 6200,
+    rewardExp: 3400,
   },
   {
-    id: 4,
+    id: 5,
     name: 'Crimson Swamp',
     subtitle: 'Rawa Terkutuk Berkabut Darah',
     theme: 'Dark Fantasy & Gotik',
-    description: 'Rawa beracun berkabut merah pekat dengan jebakan racun berkala & penyihir darah.',
+    description: 'Rawa beracun berkabut merah pekat dengan jebakan racun, penyihir darah jarak jauh & Blight Hydra.',
     recommendedLevel: 12,
-    weaknessElement: 'Ice',
+    weaknessElement: 'Fire',
     monsters: [
-      { kind: 'stalker', name: 'Swamp Stalker', hp: 1420, atk: 135, speed: 5.2, radius: 0.95 },
-      { kind: 'witch', name: 'Blood Witch', hp: 1260, atk: 152, speed: 4.2, radius: 0.85, isDark: true },
+      { kind: 'stalker', name: 'Swamp Stalker', hp: 3600, atk: 680, speed: 5.8, radius: 0.95 },
+      { kind: 'witch', name: 'Blood Witch', hp: 3250, atk: 750, speed: 4.6, radius: 0.85, isDark: true, isRanged: true },
     ],
-    miniBoss: { kind: 'stalker', name: 'Crimson Bloodfiend', title: 'Mini-Boss Gelombang 3', hp: 6200, atk: 205, speed: 5.1, radius: 1.55, isDark: true },
-    boss: { kind: 'hydra', name: 'Blight Hydra', title: 'Venomous Scourge of Crimson Marsh', hp: 21000, atk: 290, speed: 3.8, radius: 2.35 },
+    miniBoss: { kind: 'stalker', name: 'Crimson Bloodfiend', title: 'Mini-Boss Gelombang 3', hp: 14500, atk: 980, speed: 5.4, radius: 1.55, isDark: true },
+    boss: { kind: 'hydra', name: 'Blight Hydra', title: 'Venomous Scourge of Crimson Marsh', hp: 42000, atk: 1220, speed: 4.3, radius: 2.35 },
     skyHex: 0x220c12,
     fogHex: 0x38111a,
-    fogDensity: 0.018,
+    fogDensity: 0.017,
     groundColor: '#241418',
     groundAccent: '#7f1d1d',
     ambientHex: 0x991b1b,
     sunHex: 0xfca5a5,
-    sunIntensity: 1.05,
+    sunIntensity: 1.15,
     hasPoisonHazards: true,
-    rewardGold: 9600,
-    rewardExp: 5200,
+    rewardGold: 9200,
+    rewardExp: 5100,
   },
   {
-    id: 5,
+    id: 6,
+    name: 'Sunken Abyssal Ruins',
+    subtitle: 'Reruntuhan Kuil Dasar Laut',
+    theme: 'Transisi Dark Fantasy',
+    description: 'Reruntuhan kuil bawah laut purba bercahaya bioluminesensi yang dijaga Leviathan Warden.',
+    recommendedLevel: 15,
+    weaknessElement: 'Lightning',
+    monsters: [
+      { kind: 'stalker', name: 'Abyssal Stalker', hp: 5200, atk: 840, speed: 5.8, radius: 0.95, isDark: true },
+      { kind: 'witch', name: 'Tide Siren', hp: 4700, atk: 930, speed: 4.8, radius: 0.88, isRanged: true },
+    ],
+    miniBoss: { kind: 'golem', name: 'Deepsea Guardian', title: 'Mini-Boss Gelombang 3', hp: 21000, atk: 1200, speed: 4.5, radius: 1.65 },
+    boss: { kind: 'leviathan', name: 'Leviathan Warden', title: 'Terror of the Bioluminescent Trench', hp: 65000, atk: 1520, speed: 4.5, radius: 2.4, isDark: true },
+    skyHex: 0x042433,
+    fogHex: 0x063447,
+    fogDensity: 0.014,
+    groundColor: '#0e2936',
+    groundAccent: '#14b8a6',
+    ambientHex: 0x2dd4bf,
+    sunHex: 0x99f6e4,
+    sunIntensity: 1.35,
+    rewardGold: 12800,
+    rewardExp: 7400,
+  },
+  {
+    id: 7,
+    name: 'Ashen Forges of Volcanis',
+    subtitle: 'Kawah Vulkanik & Tungku Iblis',
+    theme: 'Dark Fantasy & Gotik',
+    description: 'Kawah vulkanik berapi dan tungku besi iblis dengan aliran lahar panas yang dijaga Infernal Behemoth.',
+    recommendedLevel: 18,
+    weaknessElement: 'Ice',
+    monsters: [
+      { kind: 'demon', name: 'Ashen Marauder', hp: 7400, atk: 1050, speed: 5.5, radius: 1.05, isDark: true },
+      { kind: 'witch', name: 'Pyre Warlock', hp: 6600, atk: 1160, speed: 4.7, radius: 0.9, isDark: true, isRanged: true },
+    ],
+    miniBoss: { kind: 'demon', name: 'Molten Forgemaster', title: 'Mini-Boss Gelombang 3', hp: 31000, atk: 1500, speed: 4.7, radius: 1.72, isDark: true },
+    boss: { kind: 'behemoth', name: 'Infernal Behemoth', title: 'Colossus of the Burning Caldera', hp: 96000, atk: 1880, speed: 4.4, radius: 2.5, isDark: true },
+    skyHex: 0x1a0806,
+    fogHex: 0x2c0d07,
+    fogDensity: 0.014,
+    groundColor: '#1f1210',
+    groundAccent: '#f97316',
+    ambientHex: 0xfb923c,
+    sunHex: 0xfdba74,
+    sunIntensity: 1.4,
+    hasLavaHazards: true,
+    rewardGold: 16500,
+    rewardExp: 9800,
+  },
+  {
+    id: 8,
     name: 'Obsidian Cathedral',
     subtitle: 'Katedral Runtuh Sang Raja Jatuh',
     theme: 'Dark Fantasy & Gotik',
     description: 'Katedral gotik raksasa disambar petir abadi, tempat bersemayamnya Malakor, The Fallen King.',
-    recommendedLevel: 16,
+    recommendedLevel: 21,
     weaknessElement: 'Light',
     monsters: [
-      { kind: 'demon', name: 'Abyssal Demon', hp: 2400, atk: 210, speed: 4.9, radius: 1.1, isDark: true },
-      { kind: 'seraph', name: 'Fallen Seraph', hp: 2200, atk: 230, speed: 5.5, radius: 1.0, isDark: true },
+      { kind: 'demon', name: 'Abyssal Demon', hp: 10500, atk: 1320, speed: 5.5, radius: 1.1, isDark: true },
+      { kind: 'seraph', name: 'Fallen Seraph', hp: 9400, atk: 1450, speed: 6.0, radius: 1.0, isDark: true, isRanged: true },
     ],
-    miniBoss: { kind: 'demon', name: 'Dread Archfiend', title: 'Mini-Boss Gelombang 3', hp: 14500, atk: 360, speed: 4.8, radius: 1.75, isDark: true },
-    boss: { kind: 'malakor', name: 'Malakor, The Fallen King', title: 'Shadow of the Crown', hp: 104000, atk: 800, speed: 4.5, radius: 2.55, isDark: true },
+    miniBoss: { kind: 'demon', name: 'Dread Archfiend', title: 'Mini-Boss Gelombang 3', hp: 46000, atk: 1950, speed: 5.1, radius: 1.75, isDark: true },
+    boss: { kind: 'malakor', name: 'Malakor, The Fallen King', title: 'Shadow of the Crown', hp: 165000, atk: 2450, speed: 4.9, radius: 2.55, isDark: true },
     skyHex: 0x07070c,
     fogHex: 0x100c19,
     fogDensity: 0.015,
@@ -445,10 +551,10 @@ export const MAP_DEFINITIONS: MapDefinition[] = [
     groundAccent: '#991b1b',
     ambientHex: 0x7c3aed,
     sunHex: 0xe2e8f0,
-    sunIntensity: 1.25,
+    sunIntensity: 1.35,
     hasLightning: true,
-    rewardGold: 18500,
-    rewardExp: 11200,
+    rewardGold: 24000,
+    rewardExp: 14500,
   },
 ];
 
@@ -473,8 +579,11 @@ export const AVAILABLE_TITLES = [
   'Crown Seeker',
   'Vale Liberator',
   'Citadel Ascendant',
+  'Frostpeak Conqueror',
   'Crypt Vanquisher',
   'Swamp Bane',
+  'Abyssal Diver',
+  'Volcanis Forgemaster',
   'Shadow of the Crown',
   'Legendary Collector',
 ];

@@ -60,6 +60,9 @@ const DEFAULT_SETTINGS: GameSettings = {
   cameraSensitivity: 1.0,
   autoLockTarget: true,
   showFloatingDamage: true,
+  buttonScale: 1.2,
+  buttonOpacity: 0.95,
+  edgePadding: 16,
 };
 
 const INITIAL_HUD: EngineHudSnapshot = {
@@ -112,7 +115,7 @@ function createDemoPreviewProfile(): PlayerProfile {
     summon_tickets: 12,
     equipped_weapon: sword.uid,
     equipped_armor: armor.uid,
-    unlocked_maps: [1, 2, 3, 4, 5],
+    unlocked_maps: [1, 2, 3, 4, 5, 6, 7, 8],
     claimed_codes: [],
     gearItems: [sword, armor],
     meta: {
@@ -394,7 +397,7 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const battleParam = Number(params.get('battle') || '0');
     const waveParam = Number(params.get('wave') || '1');
-    if (params.get('autostart') === '1' && battleParam >= 1 && battleParam <= 5) {
+    if (params.get('autostart') === '1' && battleParam >= 1 && battleParam <= 8) {
       setCurrentRoom({
         room_code: 'SOLO',
         host_username: profile.username,
@@ -421,13 +424,16 @@ export default function App() {
       const mult = DIFFICULTY_MULTIPLIERS[diff].reward;
       const goldEarned = Math.round(mapDef.rewardGold * mult);
       const expEarned = Math.round(mapDef.rewardExp * mult);
-      const nextMap = mapId < 5 ? mapId + 1 : undefined;
+      const nextMap = mapId < 8 ? mapId + 1 : undefined;
       const titleMap: Record<number, string> = {
         1: 'Vale Liberator',
         2: 'Citadel Ascendant',
-        3: 'Crypt Vanquisher',
-        4: 'Swamp Bane',
-        5: 'Shadow of the Crown',
+        3: 'Frostpeak Conqueror',
+        4: 'Crypt Vanquisher',
+        5: 'Swamp Bane',
+        6: 'Abyssal Diver',
+        7: 'Volcanis Forgemaster',
+        8: 'Shadow of the Crown',
       };
       soundEngine.playSfx('legendary');
       grantRewards(goldEarned, expEarned, nextMap, titleMap[mapId], false, true);
@@ -644,6 +650,7 @@ export default function App() {
           {sceneMode === 'lobby' ? (
             <LobbyHud
               profile={profile}
+              settings={settings}
               hud={battleHud}
               cloudStatus={cloudStatus}
               isFullscreen={isFullscreen}
@@ -667,6 +674,7 @@ export default function App() {
           ) : (
             <BattleHud
               profile={profile}
+              settings={settings}
               mapId={currentRoom?.map_id || 1}
               difficulty={currentRoom?.difficulty || 'Normal'}
               hud={battleHud}

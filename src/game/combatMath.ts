@@ -1,4 +1,4 @@
-import type { ElementType } from '../types/game';
+import type { ElementType, InventoryGearItem, InventorySortMode, Rarity } from '../types/game';
 
 export interface CombatDamageInput {
   atk: number;
@@ -82,7 +82,7 @@ export function shouldTriggerPhase2Enrage(
   hp: number,
   maxHp: number
 ): boolean {
-  if (!isBoss || mapId !== 5 || alreadyEnraged || hp <= 0 || maxHp <= 0) {
+  if (!isBoss || mapId !== 8 || alreadyEnraged || hp <= 0 || maxHp <= 0) {
     return false;
   }
   return hp / maxHp <= 0.4;
@@ -112,4 +112,82 @@ export function projectToMinimapRadar(
     ny = (ny / len) * 0.94;
   }
   return { nx, ny };
+}
+
+export const JOYSTICK_MIN_TOP_Y = 140;
+
+export function isValidJoystickStart(
+  clientX: number,
+  clientY: number,
+  viewportWidth: number,
+  minTopY = JOYSTICK_MIN_TOP_Y
+): boolean {
+  return clientX >= 0 && clientX < viewportWidth * 0.45 && clientY >= minTopY;
+}
+
+export function clampJoystickOrigin(
+  clientX: number,
+  clientY: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  minTopY = JOYSTICK_MIN_TOP_Y,
+  pad = 24
+): { x: number; y: number } {
+  const maxX = Math.max(pad, viewportWidth * 0.45 - pad);
+  const minY = Math.min(minTopY, Math.max(0, viewportHeight - pad));
+  const maxY = Math.max(minY, viewportHeight - pad);
+  return {
+    x: Math.max(pad, Math.min(maxX, clientX)),
+    y: Math.max(minY, Math.min(maxY, clientY)),
+  };
+}
+
+const RARITY_ORDER: Record<Rarity, number> = {
+  Legendary: 4,
+  Epic: 3,
+  Rare: 2,
+  Common: 1,
+};
+
+export function computeItemPowerScore(item: InventoryGearItem): number {
+  const mult = 1 + item.enhanceLevel * 0.12;
+  const atk = Math.round(item.baseAtk * mult);
+  const def = Math.round(item.baseDef * mult);
+  const hp = Math.round(item.baseHp * mult);
+  return atk * 2.4 + def * 3.1 + hp * 0.35;
+}
+
+export function sortInventoryItems(
+  items: InventoryGearItem[],
+  equippedUids: Set<string>,
+  sortMode: InventorySortMode = 'rarity'
+): InventoryGearItem[] {
+  return [...items].sort((a, b) => {
+    const aEq = equippedUids.has(a.uid) ? 1 : 0;
+    const bEq = equippedUids.has(b.uid) ? 1 : 0;
+    if (aEq !== bEq) return bEq - aEq;
+
+    if (sortMode === 'newest') {
+      if (b.obtainedAt !== a.obtainedAt) return b.obtainedAt - a.obtainedAt;
+      const rDiff = RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity];
+      if (rDiff !== 0) return rDiff;
+      return b.enhanceLevel - a.enhanceLevel;
+    }
+
+    if (sortMode === 'power') {
+      const pDiff = computeItemPowerScore(b) - computeItemPowerScore(a);
+      if (Math.abs(pDiff) > 0.01) return pDiff;
+      const rDiff = RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity];
+      if (rDiff !== 0) return rDiff;
+      return b.enhanceLevel - a.enhanceLevel;
+    }
+
+    // Default 'rarity': Equipped -> Rarity (Legendary->Common) -> Enhance (+10->+0) -> Gear Power
+    const rDiff = RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity];
+    if (rDiff !== 0) return rDiff;
+    if (b.enhanceLevel !== a.enhanceLevel) return b.enhanceLevel - a.enhanceLevel;
+    const pDiff = computeItemPowerScore(b) - computeItemPowerScore(a);
+    if (Math.abs(pDiff) > 0.01) return pDiff;
+    return b.obtainedAt - a.obtainedAt;
+  });
 }

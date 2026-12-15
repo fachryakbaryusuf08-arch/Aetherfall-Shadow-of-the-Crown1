@@ -1,8 +1,9 @@
+import type { CSSProperties } from 'react';
 import type { ClassType, ElementType } from '../types/game';
 
-export function SwordEmblem({ className = 'h-6 w-6' }: { className?: string }) {
+export function SwordEmblem({ className = 'h-6 w-6', style }: { className?: string; style?: CSSProperties }) {
   return (
-    <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
+    <svg viewBox="0 0 32 32" fill="none" className={className} style={style} aria-hidden="true">
       <path
         d="M25.5 4.5L13.2 16.8L15.2 18.8L27.5 6.5L27.5 4.5H25.5Z"
         fill="url(#swordBladeGrad)"
@@ -33,9 +34,9 @@ export function SwordEmblem({ className = 'h-6 w-6' }: { className?: string }) {
   );
 }
 
-export function DashRollEmblem({ className = 'h-5 w-5' }: { className?: string }) {
+export function DashRollEmblem({ className = 'h-5 w-5', style }: { className?: string; style?: CSSProperties }) {
   return (
-    <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <svg viewBox="0 0 28 28" fill="none" className={className} style={style} aria-hidden="true">
       {/* Motion wind streaks */}
       <path d="M3 10H10M2 15H8M4 20H11" stroke="#7dd3fc" strokeWidth="1.8" strokeLinecap="round" opacity="0.85" />
       {/* Leaping hooded silhouette */}
@@ -51,9 +52,9 @@ export function DashRollEmblem({ className = 'h-5 w-5' }: { className?: string }
   );
 }
 
-export function PotionVialEmblem({ className = 'h-5 w-5' }: { className?: string }) {
+export function PotionVialEmblem({ className = 'h-5 w-5', style }: { className?: string; style?: CSSProperties }) {
   return (
-    <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+    <svg viewBox="0 0 28 28" fill="none" className={className} style={style} aria-hidden="true">
       {/* Cork & glass neck */}
       <rect x="11.5" y="3" width="5" height="3" rx="0.8" fill="#d97706" />
       <path d="M11 6.5H17V9.5L21 14.5C22.4 16.3 22 20.8 19.5 22.8C17.2 24.4 10.8 24.4 8.5 22.8C6 20.8 5.6 16.3 7 14.5L11 9.5V6.5Z" fill="rgba(255,255,255,0.12)" stroke="#fca5a5" strokeWidth="1.4" />
@@ -103,10 +104,12 @@ export function SkillEmblem({
   slot,
   element,
   className = 'h-5 w-5',
+  style,
 }: {
   slot: 'Q' | 'E' | 'R';
   element: ElementType;
   className?: string;
+  style?: CSSProperties;
 }) {
   const stroke =
     element === 'Fire'
@@ -119,7 +122,7 @@ export function SkillEmblem({
 
   if (slot === 'Q') {
     return (
-      <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" className={className} style={style} aria-hidden="true">
         <path
           d="M12 3L19 6.2V11.8C19 16.2 16 19.6 12 21C8 19.6 5 16.2 5 11.8V6.2L12 3Z"
           stroke={stroke}
@@ -132,7 +135,7 @@ export function SkillEmblem({
   }
   if (slot === 'E') {
     return (
-      <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" className={className} style={style} aria-hidden="true">
         <path
           d="M4 17C8 8 15 5 20 4C18 10 15 15 7 19"
           stroke={stroke}
@@ -144,7 +147,7 @@ export function SkillEmblem({
     );
   }
   return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" className={className} style={style} aria-hidden="true">
       <polygon
         points="12,2 14.8,8.5 22,9.3 16.5,14 18.2,21 12,17.2 5.8,21 7.5,14 2,9.3 9.2,8.5"
         stroke={stroke}

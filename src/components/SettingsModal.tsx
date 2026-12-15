@@ -228,6 +228,93 @@ export function SettingsModal({
                 />
               </div>
 
+              <div className="rounded-lg border border-stone-800 bg-[#090c13] p-4 space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-semibold text-amber-200">Tata Letak &amp; Ukuran Tombol HUD</div>
+                    <div className="text-xs text-stone-400">
+                      Sesuaikan skala tombol aksi kanan bawah &amp; analog kiri secara langsung.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchSettings({
+                        buttonScale: 1.2,
+                        buttonOpacity: 0.95,
+                        edgePadding: 16,
+                      })
+                    }
+                    className="rounded-md border border-stone-700 bg-stone-800 px-2.5 py-1 text-[11px] font-semibold text-stone-200 hover:border-amber-400 hover:text-amber-200"
+                  >
+                    Reset Default
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <label htmlFor="ctrl-btn-scale" className="text-stone-300">
+                      Skala Ukuran Tombol (Button Scale)
+                    </label>
+                    <span className="font-mono-num font-bold text-amber-300">
+                      {Math.round((settings.buttonScale ?? 1.2) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="ctrl-btn-scale"
+                    type="range"
+                    min={0.8}
+                    max={1.5}
+                    step={0.05}
+                    value={settings.buttonScale ?? 1.2}
+                    onChange={(e) => patchSettings({ buttonScale: parseFloat(e.target.value) })}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <label htmlFor="ctrl-btn-opacity" className="text-stone-300">
+                      Transparansi Tombol (Button Opacity)
+                    </label>
+                    <span className="font-mono-num font-bold text-amber-300">
+                      {Math.round((settings.buttonOpacity ?? 0.95) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="ctrl-btn-opacity"
+                    type="range"
+                    min={0.4}
+                    max={1.0}
+                    step={0.05}
+                    value={settings.buttonOpacity ?? 0.95}
+                    onChange={(e) => patchSettings({ buttonOpacity: parseFloat(e.target.value) })}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <label htmlFor="ctrl-edge-padding" className="text-stone-300">
+                      Jarak dari Tepi Layar (Edge Padding)
+                    </label>
+                    <span className="font-mono-num font-bold text-amber-300">
+                      {settings.edgePadding ?? 16} px
+                    </span>
+                  </div>
+                  <input
+                    id="ctrl-edge-padding"
+                    type="range"
+                    min={8}
+                    max={40}
+                    step={2}
+                    value={settings.edgePadding ?? 16}
+                    onChange={(e) => patchSettings({ edgePadding: parseInt(e.target.value, 10) })}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+              </div>
+
               <div className="flex items-center justify-between rounded-lg border border-stone-800 bg-[#090c13] px-4 py-3">
                 <div>
                   <div className="text-sm font-semibold text-stone-100">Auto-Lock Target Terdekat</div>

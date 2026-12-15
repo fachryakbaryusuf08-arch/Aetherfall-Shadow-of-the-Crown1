@@ -114,6 +114,8 @@ export interface RoomPlayerState {
   buff_active?: boolean;
 }
 
+export type InventorySortMode = 'rarity' | 'power' | 'newest';
+
 export interface GameSettings {
   graphicsQuality: 'low' | 'medium' | 'high';
   shadowsAndFog: boolean;
@@ -125,6 +127,9 @@ export interface GameSettings {
   cameraSensitivity: number;
   autoLockTarget: boolean;
   showFloatingDamage: boolean;
+  buttonScale?: number; // 0.8 to 1.5, default 1.2
+  buttonOpacity?: number; // 0.4 to 1.0, default 0.95
+  edgePadding?: number; // 8 to 40 px, default 16
 }
 
 export interface MonsterRuntime {
@@ -135,6 +140,8 @@ export interface MonsterRuntime {
   isMiniBoss?: boolean;
   isTrainingDummy?: boolean;
   isDark?: boolean;
+  isRanged?: boolean;
+  flankSlot?: number;
   weaknessElement?: ElementType;
   x: number;
   z: number;
@@ -146,6 +153,11 @@ export interface MonsterRuntime {
   radius: number;
   attackRange: number;
   attackCooldown: number;
+  attackAnimTimer?: number;
+  attackPattern?: 'slam' | 'combo3' | 'charge' | 'nova';
+  chargeTargetX?: number;
+  chargeTargetZ?: number;
+  comboHitsLeft?: number;
   telegraphTimer: number;
   telegraphX: number;
   telegraphZ: number;

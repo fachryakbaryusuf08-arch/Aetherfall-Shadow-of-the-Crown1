@@ -32,7 +32,12 @@ export function QuickChatWidget({ messages, onSendMessage }: QuickChatWidgetProp
   };
 
   return (
-    <div className="pointer-events-auto relative flex flex-col items-start gap-1.5 z-30">
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className="pointer-events-auto relative flex flex-col items-start gap-1.5 z-30 touch-none"
+    >
       {/* Recent squad chat messages feed */}
       {visibleFeed.length > 0 && !open && (
         <div className="flex flex-col gap-1 max-w-[240px]">

@@ -21,6 +21,7 @@ import {
 import { buildBattleMapEnvironment, buildLobbyEnvironment, type AnimatedEnvHandle } from './maps';
 import {
   animateHeroRig,
+  animateMonsterRig,
   createHeroCharacterRig,
   createMonsterMeshRig,
   createTrainingDummyRig,
@@ -124,6 +125,23 @@ interface VfxMesh {
   maxLife: number;
   growSpeed?: number;
   riseSpeed?: number;
+  vx?: number;
+  vy?: number;
+  vz?: number;
+  fadeMat?: THREE.Material;
+}
+
+interface EnemyProjectile {
+  id: string;
+  mesh: THREE.Group;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  radius: number;
+  atk: number;
+  life: number;
 }
 
 const _vec3A = new THREE.Vector3();
@@ -181,6 +199,7 @@ export class AetherfallEngine {
   private telegraphMeshes = new Map<string, THREE.Group>();
   private dropMeshes = new Map<string, THREE.Mesh>();
   private vfxList: VfxMesh[] = [];
+  private enemyProjectiles: EnemyProjectile[] = [];
 
   private lockReticle: THREE.Group;
 
@@ -192,6 +211,8 @@ export class AetherfallEngine {
   private playerX = 0;
   private playerZ = 3;
   private playerRotY = Math.PI;
+  private playerVelX = 0;
+  private playerVelZ = 0;
   private hp = 1000;
   private maxHp = 1000;
   private mp = 160;
@@ -200,8 +221,14 @@ export class AetherfallEngine {
   private downedTimer = 0;
   private invulnTimer = 0;
   private dashTimer = 0;
+  private readonly dashDuration = 0.28;
+  private dashAfterimageTimer = 0;
   private dashDirX = 0;
   private dashDirZ = 0;
+  private staggerTimer = 0;
+  private staggerKnockX = 0;
+  private staggerKnockZ = 0;
+  private hitStopTimer = 0;
   private attackAnimTimer = 0;
   private attackAnimDuration = 0.32;
   private upperAction: 'none' | 'attack' | 'skill1' | 'skill2' | 'skill3' = 'none';
@@ -214,6 +241,7 @@ export class AetherfallEngine {
   private shieldTimer = 0;
   private buffTimer = 0;
   private poisonTickTimer = 0;
+  private lavaTickTimer = 0;
   private reviveProgress = 0;
 
   // Lobby Training Dummy & DPS state
@@ -572,7 +600,7 @@ export class AetherfallEngine {
       this.spawnWave(this.wave);
     }
 
-    soundEngine.startBgm(mapId >= 3 ? 'dark' : 'high');
+    soundEngine.startBgm(mapId >= 4 ? 'dark' : 'high');
   }
 
   private clearBattleEntities() {
@@ -584,9 +612,17 @@ export class AetherfallEngine {
     this.dropMeshes.clear();
     this.vfxList.forEach((v) => this.scene.remove(v.mesh));
     this.vfxList = [];
+    this.enemyProjectiles.forEach((p) => this.scene.remove(p.mesh));
+    this.enemyProjectiles = [];
     this.monsters = [];
     this.drops = [];
     this.floatingDamages = [];
+    this.hitStopTimer = 0;
+    this.staggerTimer = 0;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.dashAfterimageTimer = 0;
+    this.lavaTickTimer = 0;
   }
 
   private spawnWave(waveNum: number) {
@@ -599,11 +635,12 @@ export class AetherfallEngine {
 
     const makeMob = (
       id: string,
-      tmpl: { kind: string; name: string; hp: number; atk: number; speed: number; radius: number; isDark?: boolean },
+      tmpl: { kind: string; name: string; hp: number; atk: number; speed: number; radius: number; isDark?: boolean; isRanged?: boolean },
       x: number,
       z: number,
       hpMult = 1.0,
-      isMiniBoss = false
+      isMiniBoss = false,
+      flankSlot = 0
     ): MonsterRuntime => ({
       id,
       name: tmpl.name,
@@ -611,6 +648,8 @@ export class AetherfallEngine {
       isBoss: false,
       isMiniBoss,
       isDark: Boolean(tmpl.isDark),
+      isRanged: Boolean(tmpl.isRanged && !isMiniBoss),
+      flankSlot,
       weaknessElement: mapDef.weaknessElement,
       x,
       z,
@@ -620,12 +659,13 @@ export class AetherfallEngine {
       atk: Math.round(tmpl.atk * diff.atk * (1 + (this.squadCount - 1) * 0.15)),
       speed: tmpl.speed,
       radius: tmpl.radius,
-      attackRange: tmpl.radius + (isMiniBoss ? 2.0 : 1.45),
-      attackCooldown: 0.9 + Math.random() * 0.7,
+      attackRange: tmpl.isRanged && !isMiniBoss ? 10.2 : tmpl.radius + (isMiniBoss ? 2.15 : 1.55),
+      attackCooldown: 0.75 + Math.random() * 0.65,
+      attackAnimTimer: 0,
       telegraphTimer: 0,
       telegraphX: 0,
       telegraphZ: 0,
-      telegraphRadius: isMiniBoss ? 4.2 : 0,
+      telegraphRadius: isMiniBoss ? 4.4 : 0,
       hitFlash: 0,
       stunTimer: 0,
       stunGauge: isMiniBoss ? 0 : undefined,
@@ -649,18 +689,20 @@ export class AetherfallEngine {
             tmpl,
             Math.sin(angle) * spreadR,
             baseZ - Math.cos(angle) * 6,
-            hpMult
+            hpMult,
+            false,
+            i
           )
         );
       }
     } else if (waveNum === 3) {
       // Wave 3: Enlarged Mini-Boss / Elite Guardian + 3 guards
       const mb = mapDef.miniBoss;
-      spawned.push(makeMob(`miniboss_${this.mapId}_${Date.now()}`, mb, 0, -9, 1.0, true));
+      spawned.push(makeMob(`miniboss_${this.mapId}_${Date.now()}`, mb, 0, -9, 1.0, true, 0));
       for (let i = 0; i < 3; i++) {
         const tmpl = mapDef.monsters[i % mapDef.monsters.length];
         const ox = (i - 1) * 8.5;
-        spawned.push(makeMob(`m_w3_guard_${i}_${Date.now()}`, tmpl, ox, -5, 1.05));
+        spawned.push(makeMob(`m_w3_guard_${i}_${Date.now()}`, tmpl, ox, -5, 1.05, false, i + 1));
       }
     } else {
       // Wave 5: Main Boss Sanctum + 2 elite guards
@@ -671,6 +713,7 @@ export class AetherfallEngine {
         kind: b.kind,
         isBoss: true,
         isDark: Boolean(b.isDark),
+        flankSlot: 0,
         weaknessElement: mapDef.weaknessElement,
         x: 0,
         z: -24,
@@ -680,8 +723,11 @@ export class AetherfallEngine {
         atk: Math.round(b.atk * diff.atk * (1 + (this.squadCount - 1) * 0.18)),
         speed: b.speed,
         radius: b.radius,
-        attackRange: b.radius + 2.6,
-        attackCooldown: 1.4,
+        attackRange: b.radius + 2.7,
+        attackCooldown: 1.2,
+        attackAnimTimer: 0,
+        attackPattern: 'slam',
+        comboHitsLeft: 0,
         telegraphTimer: 0,
         telegraphX: 0,
         telegraphZ: 0,
@@ -698,7 +744,7 @@ export class AetherfallEngine {
 
       for (let i = 0; i < 2; i++) {
         const tmpl = mapDef.monsters[i % mapDef.monsters.length];
-        spawned.push(makeMob(`m_boss_guard_${i}_${Date.now()}`, tmpl, i === 0 ? -9 : 9, -20, 1.15));
+        spawned.push(makeMob(`m_boss_guard_${i}_${Date.now()}`, tmpl, i === 0 ? -9 : 9, -20, 1.15, false, i + 1));
       }
     }
 
@@ -857,12 +903,15 @@ export class AetherfallEngine {
     const canAct = this.mode === 'battle' || (this.mode === 'lobby' && this.nearTrainingDummy);
     if (!canAct || this.isDowned || this.skillCooldowns.dash > 0) return;
     this.skillCooldowns.dash = 1.6;
-    this.dashTimer = 0.24;
-    this.invulnTimer = 0.48;
+    this.dashTimer = this.dashDuration;
+    this.dashAfterimageTimer = 0;
+    this.staggerTimer = 0;
+    this.invulnTimer = 0.52;
     this.dashDirX = Math.sin(this.playerRotY);
     this.dashDirZ = Math.cos(this.playerRotY);
     soundEngine.playSfx('dash');
     this.spawnRingVfx(this.playerX, this.playerZ, 1.45, 0x38bdf8, 0.35);
+    this.spawnDashAfterimage();
   }
 
   public triggerUsePotion() {
@@ -877,7 +926,7 @@ export class AetherfallEngine {
   // 3-Hit Combo Attack WITHOUT freezing player movement (Upper-body split!)
   public triggerBasicAttack() {
     const canCombat = this.mode === 'battle' || (this.mode === 'lobby' && this.nearTrainingDummy);
-    if (!canCombat || this.isDowned || this.attackAnimTimer > 0.1) return;
+    if (!canCombat || this.isDowned || this.staggerTimer > 0 || this.attackAnimTimer > 0.1) return;
 
     const cls = CLASS_DEFINITIONS[this.profile.active_class];
     const stats = computePlayerCombatStats(this.profile);
@@ -930,7 +979,7 @@ export class AetherfallEngine {
   // Skills execute smoothly while player keeps running!
   public triggerSkill(key: 'Q' | 'E' | 'R') {
     const canCombat = this.mode === 'battle' || (this.mode === 'lobby' && this.nearTrainingDummy);
-    if (!canCombat || this.isDowned) return;
+    if (!canCombat || this.isDowned || this.staggerTimer > 0) return;
     if (this.skillCooldowns[key] > 0) return;
 
     const cls = CLASS_DEFINITIONS[this.profile.active_class];
@@ -1230,6 +1279,12 @@ export class AetherfallEngine {
     floatKindOverride?: FloatingDamageText['kind'],
     element?: ElementType
   ) {
+    const sparkColor = element ? ELEMENT_META[element].hex : isCrit ? 0xfacc15 : 0xfef3c7;
+    this.spawnHitSparksVfx(m.x, m.isBoss ? 1.8 : 1.1, m.z, sparkColor, isCrit ? 8 : 5);
+    if (isCrit && floatKindOverride !== 'burn' && floatKindOverride !== 'spark') {
+      this.hitStopTimer = Math.max(this.hitStopTimer, 0.042);
+    }
+
     if (m.isTrainingDummy) {
       m.hp = Math.max(1, m.hp - damage);
       if (m.hp < m.maxHp * 0.15) m.hp = m.maxHp;
@@ -1290,8 +1345,10 @@ export class AetherfallEngine {
     if (shouldTriggerPhase2Enrage(m.isBoss, this.mapId, Boolean(m.enraged), m.hp, m.maxHp)) {
       m.enraged = true;
       m.enrageChainCount = 2;
+      this.hitStopTimer = 0.08;
       this.spawnRingVfx(m.x, m.z, 10.5, 0xef4444, 0.95);
       this.spawnRingVfx(m.x, m.z, 6.2, 0xfb923c, 0.65);
+      this.spawnHitSparksVfx(m.x, 2.2, m.z, 0xf97316, 14);
       this.cameraShakeTimer = 0.42;
       this.cameraShakeIntensity = 0.42;
       this.spawnFloatingText('FASE 2 - ENRAGED!', new THREE.Vector3(m.x, 4.9, m.z), 'crit');
@@ -1499,6 +1556,113 @@ export class AetherfallEngine {
       this.vfxList.push({ mesh: m, life: 0.55, maxLife: 0.55, riseSpeed: -16 });
     }
     this.spawnRingVfx(tx, tz, 5.0, 0xf97316, 0.7);
+  }
+
+  private spawnHitSparksVfx(x: number, y: number, z: number, colorHex: number, count = 6) {
+    const cap = this.isSoftwareGl ? Math.min(4, count) : count;
+    for (let i = 0; i < cap; i++) {
+      const angle = (i / cap) * Math.PI * 2 + Math.random() * 0.7;
+      const spd = 4.2 + Math.random() * 4.8;
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? colorHex : 0xfffbeb,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), mat);
+      spark.position.set(x, y, z);
+      spark.scale.set(0.6, 1.8, 0.6);
+      this.scene.add(spark);
+      this.vfxList.push({
+        mesh: spark,
+        life: 0.24,
+        maxLife: 0.24,
+        vx: Math.cos(angle) * spd,
+        vy: 1.8 + Math.random() * 3.2,
+        vz: Math.sin(angle) * spd,
+        fadeMat: mat,
+      });
+    }
+  }
+
+  private spawnDashAfterimage() {
+    const cls = CLASS_DEFINITIONS[this.profile.active_class];
+    const ghostGroup = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({
+      color: cls.accentColor,
+      transparent: true,
+      opacity: 0.44,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 0.75, 4, 8), mat);
+    body.position.y = 0.85;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 8, 8), mat);
+    head.position.y = 1.56;
+    ghostGroup.add(body, head);
+    ghostGroup.position.set(this.playerX, 0, this.playerZ);
+    ghostGroup.rotation.y = this.playerRotY;
+    this.scene.add(ghostGroup);
+    this.vfxList.push({ mesh: ghostGroup, life: 0.22, maxLife: 0.22, fadeMat: mat });
+  }
+
+  private spawnEnemyProjectile(
+    fromX: number,
+    fromZ: number,
+    dirX: number,
+    dirZ: number,
+    atk: number,
+    kind: string,
+    isBoss: boolean,
+    enraged: boolean
+  ) {
+    const len = Math.max(0.01, Math.hypot(dirX, dirZ));
+    const nx = dirX / len;
+    const nz = dirZ / len;
+    const speed = isBoss ? (enraged ? 17.5 : 14.5) : 13.0;
+    const radius = isBoss ? 0.62 : 0.42;
+
+    let colorHex = 0xf43f5e;
+    if (kind === 'wyvern' || kind === 'valkyrie') colorHex = 0x38bdf8;
+    else if (kind === 'leviathan' || (kind === 'witch' && this.mapId === 6)) colorHex = 0x2dd4bf;
+    else if (kind === 'behemoth' || kind === 'demon' || kind === 'malakor') colorHex = 0xf97316;
+    else if (kind === 'sentinel') colorHex = 0x67e8f9;
+
+    const projGroup = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(radius * 0.72, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffffff })
+    );
+    const aura = new THREE.Mesh(
+      new THREE.OctahedronGeometry(radius * 1.15, 0),
+      new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.88,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    projGroup.add(core, aura);
+    const spawnX = fromX + nx * (isBoss ? 1.8 : 0.9);
+    const spawnZ = fromZ + nz * (isBoss ? 1.8 : 0.9);
+    const spawnY = isBoss ? 1.65 : 1.25;
+    projGroup.position.set(spawnX, spawnY, spawnZ);
+    this.scene.add(projGroup);
+
+    this.enemyProjectiles.push({
+      id: `ep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      mesh: projGroup,
+      x: spawnX,
+      y: spawnY,
+      z: spawnZ,
+      vx: nx * speed,
+      vz: nz * speed,
+      radius,
+      atk,
+      life: 2.6,
+    });
   }
 
   private syncMonsterVisuals() {
@@ -1856,16 +2020,35 @@ export class AetherfallEngine {
       this.envHandle.update(elapsed, dt);
     }
 
+    this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dt);
+
+    // Hit-Stop micro-freeze on heavy crits / finishers: pauses combat motion briefly while letting VFX/camera settle
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+      for (let i = this.vfxList.length - 1; i >= 0; i--) {
+        const v = this.vfxList[i];
+        v.life -= dt;
+        if (v.fadeMat && 'opacity' in v.fadeMat) {
+          v.fadeMat.opacity = Math.max(0, (v.life / v.maxLife) * 0.85);
+        }
+        if (v.life <= 0) {
+          this.scene.remove(v.mesh);
+          this.vfxList.splice(i, 1);
+        }
+      }
+      return;
+    }
+
     this.skillCooldowns.Q = Math.max(0, this.skillCooldowns.Q - dt);
     this.skillCooldowns.E = Math.max(0, this.skillCooldowns.E - dt);
     this.skillCooldowns.R = Math.max(0, this.skillCooldowns.R - dt);
     this.skillCooldowns.dash = Math.max(0, this.skillCooldowns.dash - dt);
     this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    this.staggerTimer = Math.max(0, this.staggerTimer - dt);
     this.shieldTimer = Math.max(0, this.shieldTimer - dt);
     this.buffTimer = Math.max(0, this.buffTimer - dt);
     this.attackAnimTimer = Math.max(0, this.attackAnimTimer - dt);
     this.comboResetTimer = Math.max(0, this.comboResetTimer - dt);
-    this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dt);
     if (this.comboResetTimer <= 0) {
       this.comboStep = 1;
     }
@@ -1887,30 +2070,62 @@ export class AetherfallEngine {
     const speedFactor = rawMag > 0.08 ? Math.min(1.0, rawMag) : 0;
 
     const cls = CLASS_DEFINITIONS[this.profile.active_class];
+    const hasIceFloor = Boolean(this.mode === 'battle' && this.envHandle?.hasIceFloor);
+
     if (this.isDowned) {
       this.downedTimer -= dt;
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
       if (this.squadCount === 1 && this.downedTimer <= 0 && !this.defeatSent) {
         this.defeatSent = true;
         this.callbacks.onAllPlayersDowned();
       }
+    } else if (this.staggerTimer > 0) {
+      this.playerX += this.staggerKnockX * dt;
+      this.playerZ += this.staggerKnockZ * dt;
+      this.staggerKnockX *= Math.exp(-8 * dt);
+      this.staggerKnockZ *= Math.exp(-8 * dt);
     } else if (this.dashTimer > 0) {
-      this.dashTimer -= dt;
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
       this.playerX += this.dashDirX * 19.5 * dt;
       this.playerZ += this.dashDirZ * 19.5 * dt;
-    } else if (speedFactor > 0.08) {
-      const nx = moveX / rawMag;
-      const nz = moveZ / rawMag;
-      const sinY = Math.sin(this.camYaw);
-      const cosY = Math.cos(this.camYaw);
-      const worldMoveX = nx * cosY + nz * sinY;
-      const worldMoveZ = -nx * sinY + nz * cosY;
+      this.playerVelX = this.dashDirX * cls.moveSpeed * 0.65;
+      this.playerVelZ = this.dashDirZ * cls.moveSpeed * 0.65;
+      this.dashAfterimageTimer -= dt;
+      if (this.dashAfterimageTimer <= 0) {
+        this.dashAfterimageTimer = 0.055;
+        this.spawnDashAfterimage();
+      }
+    } else {
+      let desiredVX = 0;
+      let desiredVZ = 0;
+      if (speedFactor > 0.08) {
+        const nx = moveX / rawMag;
+        const nz = moveZ / rawMag;
+        const sinY = Math.sin(this.camYaw);
+        const cosY = Math.cos(this.camYaw);
+        const worldMoveX = nx * cosY + nz * sinY;
+        const worldMoveZ = -nx * sinY + nz * cosY;
 
-      this.playerX += worldMoveX * cls.moveSpeed * speedFactor * dt;
-      this.playerZ += worldMoveZ * cls.moveSpeed * speedFactor * dt;
+        desiredVX = worldMoveX * cls.moveSpeed * speedFactor;
+        desiredVZ = worldMoveZ * cls.moveSpeed * speedFactor;
 
-      // Keep facing movement direction unless locked-on during active attack swing
-      if (this.attackAnimTimer <= 0 || !this.lockedMonsterId) {
-        this.playerRotY = Math.atan2(worldMoveX, worldMoveZ);
+        if (this.attackAnimTimer <= 0 || !this.lockedMonsterId) {
+          this.playerRotY = Math.atan2(worldMoveX, worldMoveZ);
+        }
+      }
+
+      if (hasIceFloor) {
+        const iceGrip = speedFactor > 0.08 ? 3.2 : 1.9;
+        this.playerVelX = THREE.MathUtils.damp(this.playerVelX, desiredVX, iceGrip, dt);
+        this.playerVelZ = THREE.MathUtils.damp(this.playerVelZ, desiredVZ, iceGrip, dt);
+        this.playerX += this.playerVelX * dt;
+        this.playerZ += this.playerVelZ * dt;
+      } else {
+        this.playerVelX = desiredVX;
+        this.playerVelZ = desiredVZ;
+        this.playerX += desiredVX * dt;
+        this.playerZ += desiredVZ * dt;
       }
     }
 
@@ -1955,7 +2170,7 @@ export class AetherfallEngine {
       }
     }
 
-    // Animate local hero with Upper/Lower Body Split + 3-Hit Combo + Stride-Synced Footsteps
+    // Animate local hero with Upper/Lower Body Split + 3-Hit Combo + Dodge Roll + Stagger Recoil
     if (this.playerRig) {
       this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
       this.playerRig.root.rotation.y = this.playerRotY;
@@ -1967,6 +2182,8 @@ export class AetherfallEngine {
         this.attackAnimDuration > 0 && this.attackAnimTimer > 0
           ? 1 - this.attackAnimTimer / this.attackAnimDuration
           : 0;
+      const dashProgress =
+        this.dashTimer > 0 ? THREE.MathUtils.clamp(1 - this.dashTimer / this.dashDuration, 0, 1) : 0;
 
       const stepped = animateHeroRig(
         this.playerRig,
@@ -1977,7 +2194,9 @@ export class AetherfallEngine {
         this.isDowned,
         elapsed,
         dt,
-        this.comboStep
+        this.comboStep,
+        this.staggerTimer > 0,
+        dashProgress
       );
       if (stepped && this.mode === 'battle') {
         soundEngine.playSfx('step');
@@ -2067,6 +2286,15 @@ export class AetherfallEngine {
       v.life -= dt;
       if (v.growSpeed) v.mesh.scale.addScalar(v.growSpeed * dt);
       if (v.riseSpeed) v.mesh.position.y += v.riseSpeed * dt;
+      if (v.vx !== undefined) v.mesh.position.x += v.vx * dt;
+      if (v.vy !== undefined) {
+        v.mesh.position.y += v.vy * dt;
+        v.vy -= 9.5 * dt;
+      }
+      if (v.vz !== undefined) v.mesh.position.z += v.vz * dt;
+      if (v.fadeMat && 'opacity' in v.fadeMat) {
+        v.fadeMat.opacity = Math.max(0, (v.life / v.maxLife) * 0.85);
+      }
       if (v.life <= 0) {
         this.scene.remove(v.mesh);
         this.vfxList.splice(i, 1);
@@ -2164,10 +2392,60 @@ export class AetherfallEngine {
         this.poisonTickTimer = 0;
         for (const pz of this.envHandle.poisonZones) {
           if (Math.hypot(this.playerX - pz.x, this.playerZ - pz.z) <= pz.radius) {
-            this.applyIncomingDamageToPlayer(Math.round(this.maxHp * 0.06));
+            this.applyIncomingDamageToPlayer(Math.round(this.maxHp * 0.08), false, pz.x, pz.z);
             break;
           }
         }
+      }
+    }
+
+    // Map 7: Molten Lava Pool Hazards
+    if (this.envHandle && this.envHandle.lavaZones.length > 0 && !this.isDowned && this.invulnTimer <= 0) {
+      this.lavaTickTimer += dt;
+      if (this.lavaTickTimer >= 0.85) {
+        this.lavaTickTimer = 0;
+        for (const lz of this.envHandle.lavaZones) {
+          if (Math.hypot(this.playerX - lz.x, this.playerZ - lz.z) <= lz.radius) {
+            const diff = DIFFICULTY_MULTIPLIERS[this.difficulty];
+            this.applyIncomingDamageToPlayer(Math.round(145 * diff.atk), true, lz.x, lz.z);
+            this.spawnFloatingText('LAVA BURN!', new THREE.Vector3(this.playerX, 2.5, this.playerZ), 'burn');
+            this.spawnHitSparksVfx(this.playerX, 0.45, this.playerZ, 0xf97316, 6);
+            break;
+          }
+        }
+      }
+    }
+
+    // Update Enemy Ranged Projectiles (dodgeable via Dash or lateral movement!)
+    for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
+      const p = this.enemyProjectiles[i];
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      p.mesh.position.set(p.x, p.y, p.z);
+      p.mesh.rotation.y += dt * 7;
+      p.mesh.rotation.x += dt * 4;
+
+      let destroyed = p.life <= 0 || Math.hypot(p.x, p.z) > 51;
+      if (!destroyed && this.envHandle) {
+        for (const c of this.envHandle.colliders) {
+          if (Math.hypot(p.x - c.x, p.z - c.z) <= c.radius + p.radius * 0.5) {
+            destroyed = true;
+            this.spawnHitSparksVfx(p.x, p.y, p.z, 0xfbbf24, 4);
+            break;
+          }
+        }
+      }
+      if (!destroyed && !this.isDowned && this.invulnTimer <= 0) {
+        if (Math.hypot(this.playerX - p.x, this.playerZ - p.z) <= p.radius + 0.55) {
+          this.applyIncomingDamageToPlayer(p.atk, true, p.x, p.z);
+          this.spawnHitSparksVfx(this.playerX, 1.2, this.playerZ, 0xef4444, 6);
+          destroyed = true;
+        }
+      }
+      if (destroyed) {
+        this.scene.remove(p.mesh);
+        this.enemyProjectiles.splice(i, 1);
       }
     }
 
@@ -2188,6 +2466,7 @@ export class AetherfallEngine {
         m.stunTimer = Math.max(0, m.stunTimer - dt);
         m.slowTimer = Math.max(0, m.slowTimer - dt);
         m.chillTimer = Math.max(0, (m.chillTimer || 0) - dt);
+        m.attackAnimTimer = Math.max(0, (m.attackAnimTimer || 0) - dt);
         const chillMult = m.chillTimer > 0 ? 0.75 : 1.0;
         m.attackCooldown = Math.max(0, m.attackCooldown - dt * chillMult * (m.enraged ? 1.35 : 1.0));
 
@@ -2203,7 +2482,12 @@ export class AetherfallEngine {
           }
         }
 
-        if (m.stunTimer > 0) continue;
+        if (m.stunTimer > 0) {
+          m.comboHitsLeft = 0;
+          m.chargeTargetX = undefined;
+          m.chargeTargetZ = undefined;
+          continue;
+        }
 
         let targetX = this.playerX;
         let targetZ = this.playerZ;
@@ -2218,24 +2502,88 @@ export class AetherfallEngine {
           }
         }
 
+        // Boss Active Charge Dash Execution
+        if (m.attackPattern === 'charge' && m.telegraphTimer <= 0 && m.chargeTargetX !== undefined && m.chargeTargetZ !== undefined) {
+          const cdx = m.chargeTargetX - m.x;
+          const cdz = m.chargeTargetZ - m.z;
+          const cdist = Math.hypot(cdx, cdz);
+          if (cdist > 0.6) {
+            const chargeSpd = m.speed * (m.enraged ? 4.3 : 3.5);
+            const step = Math.min(cdist, chargeSpd * dt);
+            m.x += (cdx / cdist) * step;
+            m.z += (cdz / cdist) * step;
+            m.rotY = Math.atan2(cdx, cdz);
+            if (!this.isDowned && this.invulnTimer <= 0 && Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.radius + 1.35) {
+              this.applyIncomingDamageToPlayer(Math.round(m.atk * (m.enraged ? 1.7 : 1.45)), true, m.x, m.z);
+              this.spawnHitSparksVfx(this.playerX, 1.2, this.playerZ, 0xef4444, 8);
+              m.chargeTargetX = undefined;
+              m.chargeTargetZ = undefined;
+              m.attackPattern = 'slam';
+            }
+          } else {
+            this.spawnRingVfx(m.x, m.z, 3.6, 0xf97316, 0.45);
+            m.chargeTargetX = undefined;
+            m.chargeTargetZ = undefined;
+            m.attackPattern = 'slam';
+          }
+          continue;
+        }
+
+        // Boss / Mini-Boss Telegraph Resolution
         if (m.telegraphTimer > 0) {
           m.telegraphTimer -= dt;
           if (m.telegraphTimer <= 0) {
-            this.spawnRingVfx(m.telegraphX, m.telegraphZ, m.telegraphRadius, m.enraged ? 0xdc2626 : 0xef4444, 0.55);
-            soundEngine.playSfx('explosion');
-            const playerDist = Math.hypot(this.playerX - m.telegraphX, this.playerZ - m.telegraphZ);
-            if (playerDist <= m.telegraphRadius && this.invulnTimer <= 0 && !this.isDowned) {
-              this.applyIncomingDamageToPlayer(Math.round(m.atk * (m.enraged ? 1.85 : 1.65)));
+            m.attackAnimTimer = 0.44;
+            if (m.attackPattern === 'charge' && m.chargeTargetX !== undefined && m.chargeTargetZ !== undefined) {
+              soundEngine.playSfx('dash');
+              this.spawnRingVfx(m.x, m.z, 2.8, 0xf97316, 0.4);
+            } else {
+              this.spawnRingVfx(m.telegraphX, m.telegraphZ, m.telegraphRadius, m.enraged ? 0xdc2626 : 0xef4444, 0.55);
+              soundEngine.playSfx('explosion');
+              const playerDist = Math.hypot(this.playerX - m.telegraphX, this.playerZ - m.telegraphZ);
+              if (playerDist <= m.telegraphRadius && this.invulnTimer <= 0 && !this.isDowned) {
+                this.applyIncomingDamageToPlayer(Math.round(m.atk * (m.enraged ? 1.85 : 1.62)), true, m.telegraphX, m.telegraphZ);
+              }
+              // Nova Pattern: Fires radial dodgeable energy bolts around Boss!
+              if (m.attackPattern === 'nova') {
+                const boltCount = m.enraged ? 8 : 6;
+                for (let bIdx = 0; bIdx < boltCount; bIdx++) {
+                  const a = (bIdx / boltCount) * Math.PI * 2;
+                  this.spawnEnemyProjectile(m.x, m.z, Math.sin(a), Math.cos(a), Math.round(m.atk * 0.9), m.kind, true, Boolean(m.enraged));
+                }
+              }
+              // Malakor Enrage Phase 2: Consecutive Multi-Zone AoE Chain!
+              if (m.enraged && (m.enrageChainCount || 0) > 0) {
+                m.enrageChainCount = (m.enrageChainCount || 1) - 1;
+                m.telegraphTimer = 0.95;
+                m.telegraphX = targetX + (Math.random() - 0.5) * 3.0;
+                m.telegraphZ = targetZ + (Math.random() - 0.5) * 3.0;
+                m.telegraphRadius = 5.4;
+                soundEngine.playSfx('warning');
+              }
             }
-            // Malakor Enrage Phase 2: Consecutive Multi-Zone AoE Chain!
-            if (m.enraged && (m.enrageChainCount || 0) > 0) {
-              m.enrageChainCount = (m.enrageChainCount || 1) - 1;
-              m.telegraphTimer = 0.95;
-              m.telegraphX = targetX + (Math.random() - 0.5) * 3.0;
-              m.telegraphZ = targetZ + (Math.random() - 0.5) * 3.0;
-              m.telegraphRadius = 5.4;
-              soundEngine.playSfx('warning');
+          }
+          continue;
+        }
+
+        // Boss Active 3-Hit Rapid Slash Combo
+        if (m.isBoss && (m.comboHitsLeft || 0) > 0) {
+          if (m.attackCooldown <= 0) {
+            const dxC = targetX - m.x;
+            const dzC = targetZ - m.z;
+            const distC = Math.max(0.01, Math.hypot(dxC, dzC));
+            m.rotY = Math.atan2(dxC, dzC);
+            const lunge = Math.min(1.65, Math.max(0, distC - m.radius));
+            m.x += (dxC / distC) * lunge;
+            m.z += (dzC / distC) * lunge;
+            m.attackAnimTimer = 0.34;
+            this.spawnComboSlashTrail(m.x, m.z, m.rotY, ((4 - (m.comboHitsLeft || 1)) as 1 | 2 | 3), m.enraged ? '#ef4444' : '#f59e0b', 2.05);
+            soundEngine.playSfx('slash');
+            if (!this.isDowned && this.invulnTimer <= 0 && Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.attackRange + 1.05) {
+              this.applyIncomingDamageToPlayer(Math.round(m.atk * (m.enraged ? 1.15 : 0.95)), (m.comboHitsLeft || 1) === 1, m.x, m.z);
             }
+            m.comboHitsLeft = (m.comboHitsLeft || 1) - 1;
+            m.attackCooldown = m.comboHitsLeft > 0 ? (m.enraged ? 0.3 : 0.38) : (m.enraged ? 1.65 : 2.25);
           }
           continue;
         }
@@ -2247,29 +2595,117 @@ export class AetherfallEngine {
           m.rotY = Math.atan2(dx, dz);
         }
 
-        if (dist > m.attackRange) {
-          const slowMult = m.slowTimer > 0 ? 0.5 : chillMult;
-          const enrageSpd = m.enraged ? 1.35 : 1.0;
-          const spd = m.speed * slowMult * enrageSpd;
-          m.x += (dx / Math.max(0.01, dist)) * spd * dt;
-          m.z += (dz / Math.max(0.01, dist)) * spd * dt;
+        const slowMult = m.slowTimer > 0 ? 0.5 : chillMult;
+        const enrageSpd = m.enraged ? 1.35 : 1.0;
+        const spd = m.speed * slowMult * enrageSpd;
+
+        // Flanking Approach & Soft Separation (prevents enemies stacking in one blob)
+        if (m.isRanged) {
+          if (dist > m.attackRange) {
+            const slotAngle = (((m.flankSlot ?? 0) % 5) - 2) * 0.38;
+            const c = Math.cos(slotAngle);
+            const s = Math.sin(slotAngle);
+            const fx = (dx * c - dz * s) / Math.max(0.01, dist);
+            const fz = (dx * s + dz * c) / Math.max(0.01, dist);
+            m.x += fx * spd * dt;
+            m.z += fz * spd * dt;
+          } else if (dist < 4.6) {
+            // Backstep kite away from melee player
+            m.x -= (dx / Math.max(0.01, dist)) * spd * 0.72 * dt;
+            m.z -= (dz / Math.max(0.01, dist)) * spd * 0.72 * dt;
+          } else if (m.attackCooldown <= 0) {
+            m.attackAnimTimer = 0.44;
+            m.attackCooldown = 1.85 + Math.random() * 0.45;
+            this.spawnEnemyProjectile(m.x, m.z, dx, dz, Math.round(m.atk * 0.96), m.kind, false, false);
+            soundEngine.playSfx('magic');
+          }
+        } else if (dist > m.attackRange) {
+          let moveDirX = dx / Math.max(0.01, dist);
+          let moveDirZ = dz / Math.max(0.01, dist);
+          if (!m.isBoss && dist > 2.8 && dist < 17) {
+            const slotAngle = (((m.flankSlot ?? 0) % 5) - 2) * 0.55;
+            const blend = Math.min(1, (dist - 2.6) / 6.0);
+            const ang = slotAngle * blend;
+            const c = Math.cos(ang);
+            const s = Math.sin(ang);
+            const rx = moveDirX * c - moveDirZ * s;
+            const rz = moveDirX * s + moveDirZ * c;
+            moveDirX = rx;
+            moveDirZ = rz;
+          }
+          m.x += moveDirX * spd * dt;
+          m.z += moveDirZ * spd * dt;
+
+          // Boss long-range Charge Trigger when player stays at mid-distance
+          if (m.isBoss && m.attackCooldown <= 0 && dist >= 4.8 && dist <= 15.5 && Math.random() < 0.38) {
+            const dirLen = Math.max(0.01, dist);
+            m.attackPattern = 'charge';
+            m.chargeTargetX = THREE.MathUtils.clamp(m.x + (dx / dirLen) * (dist + 4.0), -44, 44);
+            m.chargeTargetZ = THREE.MathUtils.clamp(m.z + (dz / dirLen) * (dist + 4.0), -44, 44);
+            m.telegraphTimer = m.enraged ? 0.75 : 0.95;
+            m.telegraphX = m.chargeTargetX;
+            m.telegraphZ = m.chargeTargetZ;
+            m.telegraphRadius = 2.6;
+            m.attackCooldown = m.enraged ? 2.2 : 3.0;
+            soundEngine.playSfx('warning');
+          }
         } else if (m.attackCooldown <= 0) {
-          if ((m.isBoss || m.isMiniBoss) && Math.random() < (m.enraged ? 0.72 : 0.52)) {
-            m.telegraphTimer = m.enraged ? 1.05 : 1.45;
+          if (m.isBoss) {
+            const roll = Math.random();
+            if (roll < 0.36) {
+              // 3-Hit Rapid Boss Slash Combo!
+              m.attackPattern = 'combo3';
+              m.comboHitsLeft = 3;
+              m.attackCooldown = 0.22;
+              m.attackAnimTimer = 0.44;
+              soundEngine.playSfx('warning');
+            } else {
+              m.attackPattern = roll < 0.66 ? 'nova' : 'slam';
+              m.telegraphTimer = m.enraged ? 0.98 : 1.32;
+              m.telegraphX = targetX;
+              m.telegraphZ = targetZ;
+              m.telegraphRadius = m.enraged ? 5.8 : 4.9;
+              m.attackCooldown = m.enraged ? 2.0 : 2.9;
+              if (m.enraged) m.enrageChainCount = 2;
+              soundEngine.playSfx('warning');
+            }
+          } else if (m.isMiniBoss && Math.random() < 0.55) {
+            m.attackPattern = 'slam';
+            m.telegraphTimer = 1.25;
             m.telegraphX = targetX;
             m.telegraphZ = targetZ;
-            m.telegraphRadius = m.isBoss ? (m.enraged ? 5.6 : 4.8) : 3.8;
-            m.attackCooldown = m.enraged ? 2.1 : 3.2;
-            if (m.enraged) m.enrageChainCount = 2;
+            m.telegraphRadius = 4.0;
+            m.attackCooldown = 2.8;
             soundEngine.playSfx('warning');
           } else {
-            m.attackCooldown = m.isBoss ? 1.85 : m.isMiniBoss ? 1.65 : 1.6;
-            if (bestDist <= m.attackRange + 0.6 && !this.isDowned && this.invulnTimer <= 0) {
-              if (Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.attackRange + 0.8) {
-                this.applyIncomingDamageToPlayer(m.atk);
+            m.attackAnimTimer = 0.42;
+            m.attackCooldown = m.isMiniBoss ? 1.55 : 1.45;
+            soundEngine.playSfx('slash');
+            if (bestDist <= m.attackRange + 0.75 && !this.isDowned && this.invulnTimer <= 0) {
+              if (Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.attackRange + 0.95) {
+                this.applyIncomingDamageToPlayer(m.atk, Boolean(m.isMiniBoss), m.x, m.z);
               }
             }
           }
+        }
+
+        // Soft enemy-enemy separation so mobs surround cleanly without stacking
+        for (const other of this.monsters) {
+          if (other.dead || other.id === m.id) continue;
+          const sdx = m.x - other.x;
+          const sdz = m.z - other.z;
+          const sd = Math.hypot(sdx, sdz);
+          const minSep = m.radius + other.radius + 0.35;
+          if (sd < minSep && sd > 0.001) {
+            const push = (minSep - sd) * 0.35;
+            m.x += (sdx / sd) * push;
+            m.z += (sdz / sd) * push;
+          }
+        }
+        const mDist = Math.hypot(m.x, m.z);
+        if (mDist > 48.5) {
+          m.x = (m.x / mDist) * 48.5;
+          m.z = (m.z / mDist) * 48.5;
         }
       }
 
@@ -2295,16 +2731,25 @@ export class AetherfallEngine {
       if (m.dead) continue;
       const rig = this.monsterRigs.get(m.id);
       if (!rig) continue;
+      const prevX = rig.root.position.x;
+      const prevZ = rig.root.position.z;
       rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, m.x, 14, dt);
       rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, m.z, 14, dt);
       rig.root.rotation.y = m.rotY;
-      const walkSwing = Math.sin(elapsed * (m.enraged ? 9.5 : 7) + m.x) * 0.4;
-      rig.leftLimb.rotation.x = walkSwing;
-      rig.rightLimb.rotation.x = -walkSwing;
-      if (rig.wingsGroup) {
-        rig.wingsGroup.rotation.x = Math.sin(elapsed * (m.enraged ? 7.4 : 5.2)) * 0.14;
+      const isMoving = Math.hypot(rig.root.position.x - prevX, rig.root.position.z - prevZ) > 0.012;
+      animateMonsterRig(
+        rig,
+        isMoving,
+        m.attackAnimTimer || 0,
+        m.telegraphTimer,
+        Boolean(m.enraged),
+        elapsed,
+        dt,
+        m.kind
+      );
+      if (m.hitFlash > 0) {
+        rig.body.position.y += 0.08;
       }
-      rig.body.position.y = m.hitFlash > 0 ? 0.12 : 0;
 
       // Animate Runic AoE Telegraph Circle if active
       const tGroup = this.telegraphMeshes.get(m.id);
@@ -2370,13 +2815,25 @@ export class AetherfallEngine {
     }
   }
 
-  private applyIncomingDamageToPlayer(rawAtk: number) {
+  private applyIncomingDamageToPlayer(rawAtk: number, triggerHeavyStagger = false, srcX?: number, srcZ?: number) {
     const stats = computePlayerCombatStats(this.profile);
     const mitigation = 100 / (100 + stats.def * 1.35);
     const shieldMult = this.shieldTimer > 0 ? 0.45 : 1.0;
     const dmg = Math.max(6, Math.round(rawAtk * mitigation * shieldMult));
     this.hp = Math.max(0, this.hp - dmg);
     this.spawnFloatingText(`-${dmg}`, new THREE.Vector3(this.playerX, 2.0, this.playerZ), 'playerHit');
+
+    if (triggerHeavyStagger || dmg >= this.maxHp * 0.18) {
+      this.staggerTimer = 0.24;
+      const kx = srcX !== undefined ? this.playerX - srcX : -Math.sin(this.playerRotY);
+      const kz = srcZ !== undefined ? this.playerZ - srcZ : -Math.cos(this.playerRotY);
+      const kLen = Math.max(0.01, Math.hypot(kx, kz));
+      this.staggerKnockX = (kx / kLen) * 6.5;
+      this.staggerKnockZ = (kz / kLen) * 6.5;
+      this.cameraShakeTimer = 0.2;
+      this.cameraShakeIntensity = 0.24;
+      soundEngine.playSfx('hit');
+    }
 
     if (this.hp <= 0 && !this.isDowned) {
       this.isDowned = true;

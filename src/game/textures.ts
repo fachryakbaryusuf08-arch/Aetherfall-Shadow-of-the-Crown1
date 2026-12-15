@@ -38,7 +38,20 @@ function drawJaggedCrack(
 export function createPbrTextureSet(
   baseColor: string,
   accentColor: string,
-  pattern: 'cobble' | 'grass' | 'arcane' | 'crypt' | 'swamp' | 'cathedral' | 'metal' | 'cloth' | 'bark' | 'lavaArmor',
+  pattern:
+    | 'cobble'
+    | 'grass'
+    | 'arcane'
+    | 'crypt'
+    | 'swamp'
+    | 'cathedral'
+    | 'ice'
+    | 'abyss'
+    | 'volcanic'
+    | 'metal'
+    | 'cloth'
+    | 'bark'
+    | 'lavaArmor',
   maxAnisotropy: number,
   repeatCount = 14
 ): PbrTextureSet {
@@ -59,7 +72,13 @@ export function createPbrTextureSet(
   roughCanvas.height = size;
   const rCtx = roughCanvas.getContext('2d')!;
 
-  const hasEmissive = pattern === 'cathedral' || pattern === 'arcane' || pattern === 'lavaArmor';
+  const hasEmissive =
+    pattern === 'cathedral' ||
+    pattern === 'arcane' ||
+    pattern === 'ice' ||
+    pattern === 'abyss' ||
+    pattern === 'volcanic' ||
+    pattern === 'lavaArmor';
   let emissiveCanvas: HTMLCanvasElement | null = null;
   let eCtx: CanvasRenderingContext2D | null = null;
   if (hasEmissive) {
@@ -78,49 +97,65 @@ export function createPbrTextureSet(
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  const baseRough = pattern === 'metal' ? '#383838' : pattern === 'cloth' ? '#dcdcdc' : '#b4b4b4';
+  const baseRough =
+    pattern === 'metal'
+      ? '#383838'
+      : pattern === 'ice'
+      ? '#2d2d2d'
+      : pattern === 'abyss'
+      ? '#484848'
+      : pattern === 'cloth'
+      ? '#dcdcdc'
+      : '#b4b4b4';
   rCtx.fillStyle = baseRough;
   rCtx.fillRect(0, 0, size, size);
 
   // Micro surface grain on all 3 channels
-  for (let i = 0; i < 2800; i++) {
+  for (let i = 0; i < 3000; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
     const sz = 1 + Math.random() * 2.8;
     const bright = Math.random() > 0.5;
-    aCtx.fillStyle = bright ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.085)';
+    aCtx.fillStyle = bright ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.09)';
     aCtx.fillRect(x, y, sz, sz);
 
-    bCtx.fillStyle = bright ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.14)';
+    bCtx.fillStyle = bright ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.16)';
     bCtx.fillRect(x, y, sz, sz);
 
-    rCtx.fillStyle = bright ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.09)';
+    rCtx.fillStyle = bright ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)';
     rCtx.fillRect(x, y, sz, sz);
   }
 
-  if (pattern === 'cobble' || pattern === 'crypt' || pattern === 'arcane' || pattern === 'cathedral') {
-    // Organic weathered flagstones + mossy crevices + runic cracks (ZERO flat wireframe grids)
-    const rows = pattern === 'arcane' || pattern === 'cathedral' ? 6 : 8;
-    const cols = pattern === 'arcane' || pattern === 'cathedral' ? 6 : 8;
-    const cw = size / cols;
+  if (
+    pattern === 'cobble' ||
+    pattern === 'crypt' ||
+    pattern === 'arcane' ||
+    pattern === 'cathedral' ||
+    pattern === 'abyss' ||
+    pattern === 'volcanic'
+  ) {
+    // Variable-width organic weathered flagstones + mossy/abyssal crevices + runic/magma cracks
+    const rows = pattern === 'arcane' || pattern === 'cathedral' || pattern === 'abyss' ? 6 : 8;
     const ch = size / rows;
 
     for (let r = 0; r < rows; r++) {
-      const off = (r % 2) * (cw * 0.45);
-      for (let c = -1; c <= cols; c++) {
-        const jitterX = ((r * 17 + c * 31) % 7) - 3;
+      let curX = -((r * 47) % 52);
+      let c = 0;
+      while (curX < size + 40) {
+        const span = (size / rows) * (0.72 + (((r * 13 + c * 29) % 7) / 10));
         const jitterY = ((r * 23 + c * 11) % 7) - 3;
-        const x = c * cw + off + jitterX;
+        const x = curX;
         const y = r * ch + jitterY;
-        const w = cw - 6;
-        const h = ch - 6;
+        const w = span - 5;
+        const h = ch - 5;
 
-        const shade = ((r * 7 + c * 13) % 6) * 0.022;
-        aCtx.fillStyle = `rgba(255,255,255,${0.025 + shade})`;
+        const shade = ((r * 7 + c * 13) % 7) * 0.024;
+        aCtx.fillStyle =
+          (r + c) % 3 === 0 ? `rgba(255,255,255,${0.02 + shade})` : `rgba(0,0,0,${0.03 + shade * 0.6})`;
         aCtx.fillRect(x + 3, y + 3, w, h);
 
         // Deep weathered stone bevel & mortar
-        aCtx.strokeStyle = 'rgba(0,0,0,0.58)';
+        aCtx.strokeStyle = pattern === 'volcanic' ? 'rgba(20,6,2,0.72)' : 'rgba(0,0,0,0.58)';
         aCtx.lineWidth = 4.5;
         aCtx.strokeRect(x + 2, y + 2, w, h);
 
@@ -131,30 +166,42 @@ export function createPbrTextureSet(
         bCtx.strokeRect(x + 2, y + 2, w, h);
 
         // Polished worn centers vs matte crevices
-        rCtx.fillStyle = pattern === 'cathedral' || pattern === 'arcane' ? '#8c8c8c' : '#b8b8b8';
+        rCtx.fillStyle =
+          pattern === 'cathedral' || pattern === 'arcane' || pattern === 'abyss' ? '#707070' : '#b2b2b2';
         rCtx.fillRect(x + 5, y + 5, w - 4, h - 4);
         rCtx.strokeStyle = '#e5e5e5';
         rCtx.lineWidth = 5;
         rCtx.strokeRect(x + 2, y + 2, w, h);
+
+        curX += span;
+        c += 1;
       }
     }
 
-    // Moss patches on ruin stones (cobble/crypt) or carved runic inlays (arcane/cathedral)
-    if (pattern === 'cobble' || pattern === 'crypt') {
-      for (let i = 0; i < 42; i++) {
-        const mx = Math.random() * size;
-        const my = Math.random() * size;
-        const rad = 10 + Math.random() * 24;
-        const grad = aCtx.createRadialGradient(mx, my, 2, mx, my, rad);
+    // Large organic weathering blotches to break up tile periodicity
+    for (let i = 0; i < 42; i++) {
+      const mx = Math.random() * size;
+      const my = Math.random() * size;
+      const rad = 14 + Math.random() * 34;
+      const grad = aCtx.createRadialGradient(mx, my, 2, mx, my, rad);
+      if (pattern === 'cobble' || pattern === 'crypt') {
         grad.addColorStop(0, pattern === 'cobble' ? 'rgba(54, 83, 42, 0.42)' : 'rgba(42, 58, 44, 0.34)');
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-        aCtx.fillStyle = grad;
-        aCtx.beginPath();
-        aCtx.arc(mx, my, rad, 0, Math.PI * 2);
-        aCtx.fill();
+      } else if (pattern === 'abyss') {
+        grad.addColorStop(0, 'rgba(20, 184, 166, 0.25)');
+      } else if (pattern === 'volcanic') {
+        grad.addColorStop(0, 'rgba(67, 20, 7, 0.42)');
+      } else {
+        grad.addColorStop(0, 'rgba(15, 23, 42, 0.28)');
       }
-    } else {
-      // Engraved ancient concentric rune circle + jagged runic fissures
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      aCtx.fillStyle = grad;
+      aCtx.beginPath();
+      aCtx.arc(mx, my, rad, 0, Math.PI * 2);
+      aCtx.fill();
+    }
+
+    if (pattern === 'arcane' || pattern === 'cathedral' || pattern === 'abyss') {
+      // Engraved ancient concentric rune circle
       aCtx.save();
       aCtx.strokeStyle = accentColor;
       aCtx.globalAlpha = 0.28;
@@ -176,8 +223,13 @@ export function createPbrTextureSet(
 
       if (eCtx) {
         eCtx.save();
-        eCtx.strokeStyle = pattern === 'cathedral' ? 'rgba(239, 68, 68, 0.35)' : 'rgba(56, 189, 248, 0.35)';
-        eCtx.lineWidth = 2.5;
+        eCtx.strokeStyle =
+          pattern === 'cathedral'
+            ? 'rgba(239, 68, 68, 0.38)'
+            : pattern === 'abyss'
+            ? 'rgba(45, 212, 191, 0.42)'
+            : 'rgba(56, 189, 248, 0.35)';
+        eCtx.lineWidth = 2.6;
         eCtx.beginPath();
         eCtx.arc(size / 2, size / 2, size * 0.36, 0, Math.PI * 2);
         eCtx.stroke();
@@ -193,28 +245,62 @@ export function createPbrTextureSet(
       bCtx.restore();
     }
 
-    // Organic fractures across flagstones + glowing magma/arcane ember veins
-    const crackCount = pattern === 'cathedral' ? 32 : 22;
+    // Organic fractures across flagstones + glowing magma/arcane/abyssal veins
+    const crackCount = pattern === 'cathedral' || pattern === 'volcanic' ? 36 : 24;
     for (let i = 0; i < crackCount; i++) {
       const cx = Math.random() * size;
       const cy = Math.random() * size;
       const ang = Math.random() * Math.PI * 2;
-      const len = 32 + Math.random() * 68;
-      drawJaggedCrack(aCtx, cx, cy, len, ang, 'rgba(0,0,0,0.52)', 2.0);
-      drawJaggedCrack(bCtx, cx, cy, len, ang, '#1c1c1c', 2.6);
-      if (pattern === 'cathedral') {
-        drawJaggedCrack(aCtx, cx + 0.5, cy + 0.5, len * 0.85, ang, '#fb923c', 1.5);
+      const len = 34 + Math.random() * 72;
+      drawJaggedCrack(aCtx, cx, cy, len, ang, 'rgba(0,0,0,0.56)', 2.1);
+      drawJaggedCrack(bCtx, cx, cy, len, ang, '#1c1c1c', 2.8);
+      if (pattern === 'cathedral' || pattern === 'volcanic') {
+        drawJaggedCrack(aCtx, cx + 0.5, cy + 0.5, len * 0.85, ang, '#fb923c', pattern === 'volcanic' ? 2.2 : 1.5);
         if (eCtx) {
-          drawJaggedCrack(eCtx, cx, cy, len * 0.92, ang, 'rgba(220, 38, 38, 0.72)', 5.2);
-          drawJaggedCrack(eCtx, cx, cy, len * 0.88, ang, '#fb923c', 2.4);
-          drawJaggedCrack(eCtx, cx, cy, len * 0.72, ang, '#fef08a', 0.95);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.94, ang, 'rgba(220, 38, 38, 0.78)', pattern === 'volcanic' ? 6.4 : 5.2);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.88, ang, '#fb923c', pattern === 'volcanic' ? 3.1 : 2.4);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.74, ang, '#fef08a', 1.15);
         }
-      } else if (pattern === 'arcane') {
-        drawJaggedCrack(aCtx, cx + 1, cy + 1, len * 0.75, ang, accentColor, 1.2);
+      } else if (pattern === 'arcane' || pattern === 'abyss') {
+        const veinHex = pattern === 'abyss' ? '#2dd4bf' : accentColor;
+        drawJaggedCrack(aCtx, cx + 1, cy + 1, len * 0.75, ang, veinHex, 1.3);
         if (eCtx) {
-          drawJaggedCrack(eCtx, cx, cy, len * 0.8, ang, '#0284c7', 3.4);
-          drawJaggedCrack(eCtx, cx, cy, len * 0.7, ang, '#bae6fd', 1.1);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.82, ang, pattern === 'abyss' ? '#0d9488' : '#0284c7', 3.6);
+          drawJaggedCrack(eCtx, cx, cy, len * 0.7, ang, pattern === 'abyss' ? '#99f6e4' : '#bae6fd', 1.15);
         }
+      }
+    }
+  } else if (pattern === 'ice') {
+    // Glacial Frostpeak ice sheet with crystalline stress fractures and snowdrift patches
+    for (let i = 0; i < 65; i++) {
+      const mx = Math.random() * size;
+      const my = Math.random() * size;
+      const rad = 16 + Math.random() * 44;
+      const grad = aCtx.createRadialGradient(mx, my, 2, mx, my, rad);
+      grad.addColorStop(0, i % 2 === 0 ? 'rgba(224, 242, 254, 0.42)' : 'rgba(56, 189, 248, 0.25)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      aCtx.fillStyle = grad;
+      aCtx.beginPath();
+      aCtx.arc(mx, my, rad, 0, Math.PI * 2);
+      aCtx.fill();
+
+      rCtx.fillStyle = i % 2 === 0 ? '#848484' : '#202020';
+      rCtx.globalAlpha = 0.45;
+      rCtx.beginPath();
+      rCtx.arc(mx, my, rad * 0.8, 0, Math.PI * 2);
+      rCtx.fill();
+    }
+    rCtx.globalAlpha = 1;
+    for (let i = 0; i < 38; i++) {
+      const cx = Math.random() * size;
+      const cy = Math.random() * size;
+      const ang = Math.random() * Math.PI * 2;
+      const len = 36 + Math.random() * 88;
+      drawJaggedCrack(aCtx, cx, cy, len, ang, 'rgba(240, 249, 255, 0.68)', 1.7);
+      drawJaggedCrack(bCtx, cx, cy, len, ang, '#303030', 2.2);
+      if (eCtx) {
+        drawJaggedCrack(eCtx, cx, cy, len * 0.8, ang, '#38bdf8', 2.0);
+        drawJaggedCrack(eCtx, cx, cy, len * 0.65, ang, '#e0f2fe', 0.8);
       }
     }
   } else if (pattern === 'grass') {

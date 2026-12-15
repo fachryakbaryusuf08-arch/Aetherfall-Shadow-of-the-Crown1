@@ -220,6 +220,7 @@ export function createHeroCharacterRig(
     clearcoat: classType === 'Arcanist' ? 0.18 : 0.46,
     clearcoatRoughness: 0.16,
     anisotropy: 0.72,
+    envMapIntensity: 1.18,
     bumpMap: shared.metal.bumpMap,
     bumpScale: 0.02,
     roughnessMap: shared.metal.roughnessMap,
@@ -230,6 +231,7 @@ export function createHeroCharacterRig(
     metalness: 0.94,
     roughness: 0.16,
     clearcoat: 0.5,
+    envMapIntensity: 1.25,
     bumpMap: shared.metal.bumpMap,
     bumpScale: 0.014,
   });
@@ -803,7 +805,9 @@ export function animateHeroRig(
   isDowned: boolean,
   elapsed: number,
   dt: number,
-  comboStep: 1 | 2 | 3 = 1
+  comboStep: 1 | 2 | 3 = 1,
+  isStaggered = false,
+  dashProgress = 0
 ): boolean {
   const alpha = 1 - Math.exp(-16 * dt);
   let footstepTriggered = false;
@@ -811,6 +815,7 @@ export function animateHeroRig(
   if (isDowned) {
     rig.pelvis.position.y = THREE.MathUtils.lerp(rig.pelvis.position.y, 0.42, alpha);
     rig.pelvis.rotation.x = THREE.MathUtils.lerp(rig.pelvis.rotation.x, 0.35, alpha);
+    rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0, alpha);
     rig.torso.rotation.set(0.25, 0, 0);
     rig.leftLeg.rotation.x = THREE.MathUtils.lerp(rig.leftLeg.rotation.x, -1.1, alpha);
     rig.leftShin.rotation.x = THREE.MathUtils.lerp(rig.leftShin.rotation.x, 1.85, alpha);
@@ -821,15 +826,36 @@ export function animateHeroRig(
     return false;
   }
 
-  // 1. LOWER BODY (Independent locomotion — never pauses during attacks)
+  if (isStaggered) {
+    const tremor = Math.sin(elapsed * 34);
+    rig.pelvis.position.y = THREE.MathUtils.lerp(rig.pelvis.position.y, 0.86, alpha);
+    rig.pelvis.rotation.x = THREE.MathUtils.lerp(rig.pelvis.rotation.x, -0.18, alpha);
+    rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, tremor * 0.14, alpha);
+    rig.torso.rotation.x = THREE.MathUtils.lerp(rig.torso.rotation.x, -0.34, alpha);
+    rig.torso.rotation.z = THREE.MathUtils.lerp(rig.torso.rotation.z, tremor * 0.11, alpha);
+    rig.leftArm.rotation.x = THREE.MathUtils.lerp(rig.leftArm.rotation.x, -0.95, alpha);
+    rig.leftArm.rotation.z = THREE.MathUtils.lerp(rig.leftArm.rotation.z, 0.5, alpha);
+    rig.rightArm.rotation.x = THREE.MathUtils.lerp(rig.rightArm.rotation.x, -0.85, alpha);
+    rig.rightArm.rotation.z = THREE.MathUtils.lerp(rig.rightArm.rotation.z, -0.5, alpha);
+    rig.leftLeg.rotation.x = THREE.MathUtils.lerp(rig.leftLeg.rotation.x, -0.35, alpha);
+    rig.leftShin.rotation.x = THREE.MathUtils.lerp(rig.leftShin.rotation.x, 0.65, alpha);
+    rig.rightLeg.rotation.x = THREE.MathUtils.lerp(rig.rightLeg.rotation.x, 0.25, alpha);
+    rig.rightShin.rotation.x = THREE.MathUtils.lerp(rig.rightShin.rotation.x, 0.35, alpha);
+    rig.cape.rotation.x = THREE.MathUtils.lerp(rig.cape.rotation.x, 0.45, alpha);
+    return false;
+  }
+
+  // 1. LOWER BODY (Independent locomotion — forward dodge-roll tuck on Dash)
   if (isDashing) {
-    rig.pelvis.position.y = THREE.MathUtils.lerp(rig.pelvis.position.y, 0.85, alpha);
-    rig.pelvis.rotation.x = THREE.MathUtils.lerp(rig.pelvis.rotation.x, 0.38, alpha);
-    rig.leftLeg.rotation.x = THREE.MathUtils.lerp(rig.leftLeg.rotation.x, 0.55, alpha);
-    rig.leftShin.rotation.x = THREE.MathUtils.lerp(rig.leftShin.rotation.x, 0.45, alpha);
-    rig.rightLeg.rotation.x = THREE.MathUtils.lerp(rig.rightLeg.rotation.x, -0.65, alpha);
-    rig.rightShin.rotation.x = THREE.MathUtils.lerp(rig.rightShin.rotation.x, 0.55, alpha);
-    rig.cape.rotation.x = THREE.MathUtils.lerp(rig.cape.rotation.x, 0.95, alpha);
+    const rollAngle = dashProgress > 0 ? dashProgress * Math.PI * 2 : 0.46;
+    rig.pelvis.position.y = THREE.MathUtils.lerp(rig.pelvis.position.y, 0.72, alpha);
+    rig.pelvis.rotation.x = rollAngle;
+    rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0, alpha);
+    rig.leftLeg.rotation.x = THREE.MathUtils.lerp(rig.leftLeg.rotation.x, -0.85, alpha);
+    rig.leftShin.rotation.x = THREE.MathUtils.lerp(rig.leftShin.rotation.x, 1.45, alpha);
+    rig.rightLeg.rotation.x = THREE.MathUtils.lerp(rig.rightLeg.rotation.x, -0.75, alpha);
+    rig.rightShin.rotation.x = THREE.MathUtils.lerp(rig.rightShin.rotation.x, 1.35, alpha);
+    rig.cape.rotation.x = THREE.MathUtils.lerp(rig.cape.rotation.x, 1.05, alpha);
   } else if (moveSpeedFactor > 0.08) {
     const strideFreq = 7.5 + moveSpeedFactor * 4.4;
     const phase = elapsed * strideFreq;
@@ -863,66 +889,91 @@ export function animateHeroRig(
     rig.capeMesh.rotation.z = THREE.MathUtils.lerp(rig.capeMesh.rotation.z, 0, alpha);
   }
 
-  // 2. UPPER BODY (3-Hit Combo & Skill kinematics layered cleanly over locomotion)
-  if (upperAction !== 'none') {
+  // 2. UPPER BODY (3-Hit Combo with windup anticipation & hip follow-through + Skill kinematics)
+  if (isDashing) {
+    rig.torso.rotation.x = THREE.MathUtils.lerp(rig.torso.rotation.x, 0.48, alpha);
+    rig.torso.rotation.y = THREE.MathUtils.lerp(rig.torso.rotation.y, 0, alpha);
+    rig.torso.rotation.z = THREE.MathUtils.lerp(rig.torso.rotation.z, 0, alpha);
+    rig.leftArm.rotation.x = THREE.MathUtils.lerp(rig.leftArm.rotation.x, -0.95, alpha);
+    rig.leftArm.rotation.z = THREE.MathUtils.lerp(rig.leftArm.rotation.z, 0, alpha);
+    rig.leftForearm.rotation.x = -0.9;
+    rig.rightArm.rotation.x = THREE.MathUtils.lerp(rig.rightArm.rotation.x, -0.95, alpha);
+    rig.rightArm.rotation.z = THREE.MathUtils.lerp(rig.rightArm.rotation.z, 0, alpha);
+    rig.rightForearm.rotation.x = -0.9;
+  } else if (upperAction !== 'none') {
     const p = THREE.MathUtils.clamp(attackProgress, 0, 1);
     const castRaise = upperAction === 'skill1' || upperAction === 'skill3';
+    rig.torso.rotation.z = THREE.MathUtils.lerp(rig.torso.rotation.z, 0, alpha);
 
     if ((rig.classType === 'Arcanist' || rig.classType === 'Cleric') && castRaise) {
       const surge = Math.sin(p * Math.PI);
-      rig.torso.rotation.y = THREE.MathUtils.lerp(rig.torso.rotation.y, 0.18 * surge, alpha);
-      rig.torso.rotation.x = -0.1 * surge;
-      rig.rightArm.rotation.x = -1.1 - surge * 1.15;
+      rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0.08 * surge, alpha);
+      rig.torso.rotation.y = THREE.MathUtils.lerp(rig.torso.rotation.y, 0.22 * surge, alpha);
+      rig.torso.rotation.x = -0.14 * surge;
+      rig.rightArm.rotation.x = -1.1 - surge * 1.2;
       rig.rightArm.rotation.z = 0;
       rig.rightForearm.rotation.x = -0.35;
-      rig.leftArm.rotation.x = -0.8 - surge * 0.85;
+      rig.leftArm.rotation.x = -0.8 - surge * 0.9;
+      rig.leftArm.rotation.z = 0;
       rig.leftForearm.rotation.x = -0.4;
     } else if (upperAction === 'attack' && comboStep === 2) {
-      // Hit 2: Crisp horizontal backhand sweep across the front
-      const sweep = p < 0.24 ? -1.1 * (p / 0.24) : -1.1 + ((p - 0.24) / 0.76) * 2.55;
-      rig.torso.rotation.y = sweep * 0.58;
-      rig.torso.rotation.x = 0.12;
-      rig.rightArm.rotation.x = -1.45;
-      rig.rightArm.rotation.z = -1.15 + sweep * 0.92;
+      // Hit 2: Crisp horizontal backhand sweep with torso/hip twist
+      const sweep = p < 0.24 ? -1.25 * (p / 0.24) : -1.25 + ((p - 0.24) / 0.76) * 2.75;
+      rig.pelvis.rotation.y = sweep * 0.22;
+      rig.torso.rotation.y = sweep * 0.62;
+      rig.torso.rotation.x = 0.16;
+      rig.rightArm.rotation.x = -1.48;
+      rig.rightArm.rotation.z = -1.18 + sweep * 0.96;
       rig.rightForearm.rotation.x = -0.25;
       rig.leftArm.rotation.x = rig.classType === 'Shadowblade' ? -1.35 : -0.75;
+      rig.leftArm.rotation.z = 0;
       rig.leftForearm.rotation.x = -0.55;
     } else if (upperAction === 'attack' && comboStep === 3) {
-      // Hit 3 (Finisher): Heavy overhead windup -> crushing downward slam
-      const slam = p < 0.34 ? -(p / 0.34) : -1.0 + ((p - 0.34) / 0.66) * 2.35;
-      rig.torso.rotation.y = THREE.MathUtils.lerp(rig.torso.rotation.y, 0.08, alpha);
-      rig.torso.rotation.x = p < 0.34 ? -0.18 * (p / 0.34) : 0.32 * Math.min(1, (p - 0.34) / 0.4);
-      rig.rightArm.rotation.x = -2.25 + slam * 1.25;
+      // Hit 3 (Finisher): Heavy overhead anticipation windup -> crushing downward follow-through lean
+      const slam = p < 0.34 ? -(p / 0.34) * 1.15 : -1.15 + ((p - 0.34) / 0.66) * 2.55;
+      rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0.12, alpha);
+      rig.torso.rotation.y = THREE.MathUtils.lerp(rig.torso.rotation.y, 0.14, alpha);
+      rig.torso.rotation.x = p < 0.34 ? -0.24 * (p / 0.34) : 0.38 * Math.min(1, (p - 0.34) / 0.36);
+      rig.rightArm.rotation.x = -2.28 + slam * 1.3;
       rig.rightArm.rotation.z = 0.08;
       rig.rightForearm.rotation.x = -0.2;
-      rig.leftArm.rotation.x = rig.classType === 'Shadowblade' ? -2.1 + slam * 1.15 : -1.2 + slam * 0.45;
+      rig.leftArm.rotation.x = rig.classType === 'Shadowblade' ? -2.1 + slam * 1.2 : -1.2 + slam * 0.45;
+      rig.leftArm.rotation.z = 0;
       rig.leftForearm.rotation.x = -0.45;
     } else {
       // Hit 1 & melee skills: Fast diagonal upper-right to lower-left cleave
-      const slashArc = p < 0.26 ? -0.95 * (p / 0.26) : -0.95 + ((p - 0.26) / 0.74) * 2.25;
-      rig.torso.rotation.y = -slashArc * 0.36;
-      rig.torso.rotation.x = 0.16;
-      rig.rightArm.rotation.x = -1.25 + slashArc * 0.95;
-      rig.rightArm.rotation.z = -0.42 + slashArc * 0.56;
+      const slashArc = p < 0.26 ? -1.05 * (p / 0.26) : -1.05 + ((p - 0.26) / 0.74) * 2.4;
+      rig.pelvis.rotation.y = -slashArc * 0.18;
+      rig.torso.rotation.y = -slashArc * 0.42;
+      rig.torso.rotation.x = 0.2;
+      rig.rightArm.rotation.x = -1.28 + slashArc * 0.98;
+      rig.rightArm.rotation.z = -0.42 + slashArc * 0.58;
       rig.rightForearm.rotation.x = -0.45;
-      rig.leftArm.rotation.x = rig.classType === 'Shadowblade' ? -1.1 - slashArc * 0.8 : -0.68;
+      rig.leftArm.rotation.x = rig.classType === 'Shadowblade' ? -1.1 - slashArc * 0.85 : -0.68;
+      rig.leftArm.rotation.z = 0;
       rig.leftForearm.rotation.x = -0.65;
     }
   } else if (moveSpeedFactor > 0.08) {
     const strideFreq = 7.5 + moveSpeedFactor * 4.4;
     const armSwing = Math.sin(elapsed * strideFreq) * (0.45 + moveSpeedFactor * 0.35);
+    rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0, alpha);
     rig.torso.rotation.y = THREE.MathUtils.lerp(rig.torso.rotation.y, armSwing * 0.14, alpha);
     rig.torso.rotation.x = THREE.MathUtils.lerp(rig.torso.rotation.x, 0.08 * moveSpeedFactor, alpha);
+    rig.torso.rotation.z = THREE.MathUtils.lerp(rig.torso.rotation.z, 0, alpha);
     rig.leftArm.rotation.x = -armSwing;
+    rig.leftArm.rotation.z = THREE.MathUtils.lerp(rig.leftArm.rotation.z, 0, alpha);
     rig.leftForearm.rotation.x = -0.45;
     rig.rightArm.rotation.x = armSwing * 0.7 - 0.25;
     rig.rightArm.rotation.z = THREE.MathUtils.lerp(rig.rightArm.rotation.z, 0, alpha);
     rig.rightForearm.rotation.x = -0.5;
   } else {
     const breath = Math.sin(elapsed * 2.3);
+    rig.pelvis.rotation.y = THREE.MathUtils.lerp(rig.pelvis.rotation.y, 0, alpha);
     rig.torso.rotation.y = THREE.MathUtils.lerp(rig.torso.rotation.y, 0, alpha);
     rig.torso.rotation.x = THREE.MathUtils.lerp(rig.torso.rotation.x, 0, alpha);
+    rig.torso.rotation.z = THREE.MathUtils.lerp(rig.torso.rotation.z, 0, alpha);
     rig.leftArm.rotation.x = THREE.MathUtils.lerp(rig.leftArm.rotation.x, breath * 0.04, alpha);
+    rig.leftArm.rotation.z = THREE.MathUtils.lerp(rig.leftArm.rotation.z, 0, alpha);
     rig.leftForearm.rotation.x = THREE.MathUtils.lerp(rig.leftForearm.rotation.x, -0.25, alpha);
     rig.rightArm.rotation.x = THREE.MathUtils.lerp(rig.rightArm.rotation.x, -0.18 - breath * 0.04, alpha);
     rig.rightArm.rotation.z = THREE.MathUtils.lerp(rig.rightArm.rotation.z, 0, alpha);
@@ -1147,12 +1198,15 @@ export function createMonsterMeshRig(
     golem: { main: 0x334155, accent: 0x38bdf8, eye: 0x22d3ee },
     wyvern: { main: 0x2b3648, accent: 0x38bdf8, eye: 0xfde047 },
     sentinel: { main: 0x1e1b4b, accent: 0x38bdf8, eye: 0x67e8f9 },
+    valkyrie: { main: 0xcfe8ff, accent: 0x38bdf8, eye: 0xe0f2fe },
     skeleton: { main: 0xd6d3d1, accent: 0x3f3f46, eye: 0xef4444 },
     ghoul: { main: 0x3f6212, accent: 0x1c1917, eye: 0xa3e635 },
     sovereign: { main: 0xe7e5e4, accent: 0x7e22ce, eye: 0xc084fc },
     stalker: { main: 0x450a0a, accent: 0x84cc16, eye: 0xfacc15 },
     witch: { main: 0x581c87, accent: 0xdc2626, eye: 0xf43f5e },
     hydra: { main: 0x31102f, accent: 0x65a30d, eye: 0xef4444 },
+    leviathan: { main: 0x0f3b4a, accent: 0x2dd4bf, eye: 0x99f6e4 },
+    behemoth: { main: 0x1e1110, accent: 0xf97316, eye: 0xfef08a },
     demon: { main: 0x7f1d1d, accent: 0x18181b, eye: 0xfbbf24 },
     seraph: { main: 0x1e1b4b, accent: 0xf43f5e, eye: 0xfca5a5 },
     malakor: { main: 0x111118, accent: 0xdc2626, eye: 0xf59e0b },
@@ -1375,6 +1429,12 @@ export function createMonsterMeshRig(
     lSpike.rotation.z = 0.55;
     const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.16, 1.45, 8), lavaArmorMat);
     lArm.position.y = -0.72;
+    [-0.1, 0, 0.1].forEach((cx) => {
+      const claw = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.42, 5), accentMat);
+      claw.position.set(cx, -1.52, 0.12);
+      claw.rotation.x = Math.PI * 0.72;
+      leftLimb.add(claw);
+    });
     leftLimb.add(lPauldron, lSpike, lArm);
 
     rightLimb = new THREE.Group();
@@ -1404,6 +1464,254 @@ export function createMonsterMeshRig(
       rightLimb.add(swordLight);
     }
 
+    body.add(leftLimb, rightLimb);
+  } else if (kind === 'valkyrie') {
+    // Boss 3: Glacial Valkyrie — frost-armored empress with crystalline ice wings, ice crown & frost greatsword
+    const frostArmorMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdbeafe,
+      metalness: 0.78,
+      roughness: 0.18,
+      clearcoat: 0.8,
+      envMapIntensity: 1.25,
+    });
+    const iceGlowMat = new THREE.MeshStandardMaterial({
+      color: 0x7dd3fc,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.6,
+      roughness: 0.15,
+      metalness: 0.3,
+    });
+    [-0.3, 0.3].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.14, 1.45, 10), frostArmorMat);
+      leg.position.set(lx, 0.72, 0);
+      leg.castShadow = true;
+      body.add(leg);
+    });
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.42, 1.5, 12), frostArmorMat);
+    chest.position.y = 2.05;
+    chest.castShadow = true;
+    body.add(chest);
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), iceGlowMat);
+    core.position.set(0, 2.25, 0.56);
+    body.add(core);
+    coreMaterial = iceGlowMat;
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 12), frostArmorMat);
+    head.position.y = 3.12;
+    body.add(head);
+    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.05, 8, 16), iceGlowMat);
+    crown.rotation.x = Math.PI / 2;
+    crown.position.y = 3.4;
+    body.add(crown);
+    [-1, 1].forEach((side) => {
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.7, 5), iceGlowMat);
+      spire.position.set(side * 0.34, 3.65, 0);
+      spire.rotation.z = -side * 0.35;
+      body.add(spire);
+    });
+    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.065), eyeMat);
+    e1.position.set(-0.11, 3.16, 0.28);
+    const e2 = e1.clone();
+    e2.position.x = 0.11;
+    body.add(e1, e2);
+    eyeMeshes.push(e1, e2);
+
+    wingsGroup = new THREE.Group();
+    wingsGroup.position.set(0, 2.55, -0.35);
+    body.add(wingsGroup);
+    wingMaterial = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.9,
+      roughness: 0.15,
+      metalness: 0.3,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+    });
+    const vWingGeo = createScallopedWingGeometry(2.45, 1.8);
+    [-1, 1].forEach((side) => {
+      const w = new THREE.Mesh(vWingGeo, wingMaterial!);
+      w.scale.x = side;
+      w.position.x = side * 0.28;
+      w.rotation.y = side * 0.22;
+      wingsGroup!.add(w);
+    });
+
+    leftLimb = new THREE.Group();
+    leftLimb.position.set(-0.82, 2.48, 0);
+    const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 1.2, 8), frostArmorMat);
+    lArm.position.y = -0.6;
+    const iceShield = new THREE.Mesh(createKiteShieldGeometry(), iceGlowMat);
+    iceShield.scale.setScalar(1.5);
+    iceShield.position.set(-0.18, -0.75, 0.22);
+    iceShield.rotation.y = -0.45;
+    leftLimb.add(lArm, iceShield);
+
+    rightLimb = new THREE.Group();
+    rightLimb.position.set(0.82, 2.48, 0);
+    const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 1.2, 8), frostArmorMat);
+    rArm.position.y = -0.6;
+    bladeMaterial = iceGlowMat;
+    const frostBlade = new THREE.Mesh(createSculptedSwordGeometry(2.85, 0.28), iceGlowMat);
+    frostBlade.position.set(0, -1.05, 0.2);
+    frostBlade.rotation.x = Math.PI / 2 - 0.18;
+    rightLimb.add(rArm, frostBlade);
+    body.add(leftLimb, rightLimb);
+  } else if (kind === 'leviathan') {
+    // Boss 6: Leviathan Warden — abyssal sea titan with glowing bioluminescent fins & coral trident
+    const seaMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0f3b4a,
+      roughness: 0.28,
+      metalness: 0.45,
+      clearcoat: 0.65,
+      bumpMap: shared.stone.bumpMap,
+      bumpScale: 0.035,
+    });
+    const bioMat = new THREE.MeshStandardMaterial({
+      color: 0x2dd4bf,
+      emissive: 0x14b8a6,
+      emissiveIntensity: 1.55,
+      roughness: 0.2,
+    });
+    coreMaterial = bioMat;
+    [-0.36, 0.36].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.16, 1.45, 10), seaMat);
+      leg.position.set(lx, 0.72, 0);
+      leg.castShadow = true;
+      body.add(leg);
+    });
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.5, 1.65, 12), seaMat);
+    chest.position.y = 2.15;
+    chest.castShadow = true;
+    body.add(chest);
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), bioMat);
+    core.position.set(0, 2.25, 0.65);
+    body.add(core);
+
+    const head = new THREE.Mesh(createRoughRockGeometry(0.4, 1, 21), seaMat);
+    head.position.y = 3.28;
+    body.add(head);
+    [-1, 1].forEach((side) => {
+      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.9, 4), bioMat);
+      fin.position.set(side * 0.42, 3.45, -0.05);
+      fin.rotation.z = -side * 0.7;
+      body.add(fin);
+    });
+    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.085), eyeMat);
+    e1.position.set(-0.15, 3.34, 0.34);
+    const e2 = e1.clone();
+    e2.position.x = 0.15;
+    body.add(e1, e2);
+    eyeMeshes.push(e1, e2);
+
+    wingsGroup = new THREE.Group();
+    wingsGroup.position.set(0, 2.5, -0.38);
+    body.add(wingsGroup);
+    wingMaterial = bioMat;
+    const finWingGeo = createScallopedWingGeometry(2.35, 1.7);
+    [-1, 1].forEach((side) => {
+      const w = new THREE.Mesh(finWingGeo, bioMat);
+      w.scale.x = side;
+      w.position.x = side * 0.35;
+      w.rotation.y = side * 0.32;
+      wingsGroup!.add(w);
+    });
+
+    leftLimb = new THREE.Group();
+    leftLimb.position.set(-0.95, 2.6, 0);
+    const lArm = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.15, 1.35, 8), seaMat);
+    lArm.position.y = -0.68;
+    leftLimb.add(lArm);
+
+    rightLimb = new THREE.Group();
+    rightLimb.position.set(0.95, 2.6, 0);
+    const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.15, 1.35, 8), seaMat);
+    rArm.position.y = -0.68;
+    const tridentShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 3.2, 8), bioMat);
+    tridentShaft.position.set(0, -1.15, 0.22);
+    tridentShaft.rotation.x = Math.PI / 2 - 0.15;
+    [-0.28, 0, 0.28].forEach((tx) => {
+      const prong = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.65, 5), bioMat);
+      prong.position.set(tx, 1.65, 0);
+      tridentShaft.add(prong);
+    });
+    rightLimb.add(rArm, tridentShaft);
+    body.add(leftLimb, rightLimb);
+  } else if (kind === 'behemoth') {
+    // Boss 7: Infernal Behemoth — towering caldera colossus with obsidian-magma armor & molten mace
+    const lavaArmorMat = new THREE.MeshStandardMaterial({
+      map: shared.lavaArmor.map,
+      bumpMap: shared.lavaArmor.bumpMap,
+      bumpScale: 0.06,
+      roughnessMap: shared.lavaArmor.roughnessMap,
+      emissiveMap: shared.lavaArmor.emissiveMap,
+      emissive: new THREE.Color(0xf97316),
+      emissiveIntensity: 1.45,
+      metalness: 0.7,
+      roughness: 0.32,
+    });
+    coreMaterial = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf97316,
+      emissiveIntensity: 2.3,
+      roughness: 0.2,
+    });
+    [-0.45, 0.45].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.24, 1.45, 9), lavaArmorMat);
+      leg.position.set(lx, 0.72, 0);
+      leg.castShadow = true;
+      body.add(leg);
+    });
+    const chest = new THREE.Mesh(createRoughRockGeometry(1.18, 1, 17), lavaArmorMat);
+    chest.position.y = 2.25;
+    chest.scale.set(1.18, 1.15, 0.95);
+    chest.castShadow = true;
+    body.add(chest);
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.38, 0), coreMaterial);
+    core.position.set(0, 2.32, 0.85);
+    body.add(core);
+    for (let i = 0; i < 4; i++) {
+      const spine = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.85, 5), coreMaterial);
+      spine.position.set((i % 2 === 0 ? -1 : 1) * 0.48, 2.8 + Math.floor(i / 2) * 0.5, -0.58);
+      spine.rotation.x = -0.55;
+      body.add(spine);
+    }
+
+    const head = new THREE.Mesh(createRoughRockGeometry(0.45, 1, 25), lavaArmorMat);
+    head.position.y = 3.45;
+    body.add(head);
+    [-1, 1].forEach((side) => {
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.95, 6), coreMaterial);
+      horn.position.set(side * 0.42, 3.82, 0.12);
+      horn.rotation.z = -side * 0.6;
+      horn.rotation.x = 0.25;
+      body.add(horn);
+    });
+    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.095), eyeMat);
+    e1.position.set(-0.17, 3.5, 0.38);
+    const e2 = e1.clone();
+    e2.position.x = 0.17;
+    body.add(e1, e2);
+    eyeMeshes.push(e1, e2);
+
+    leftLimb = new THREE.Group();
+    leftLimb.position.set(-1.18, 2.65, 0);
+    const lFist = new THREE.Mesh(createRoughRockGeometry(0.36, 0, 31), lavaArmorMat);
+    lFist.position.y = -0.95;
+    lFist.scale.set(0.95, 1.6, 0.95);
+    leftLimb.add(lFist);
+
+    rightLimb = new THREE.Group();
+    rightLimb.position.set(1.18, 2.65, 0);
+    const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 1.35, 8), lavaArmorMat);
+    rArm.position.y = -0.68;
+    const maceHead = new THREE.Mesh(createRoughRockGeometry(0.48, 0, 41), coreMaterial);
+    maceHead.position.set(0, -1.35, 1.35);
+    const maceShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.3, 8), lavaArmorMat);
+    maceShaft.position.set(0, -1.25, 0.45);
+    maceShaft.rotation.x = Math.PI / 2 - 0.15;
+    rightLimb.add(rArm, maceShaft, maceHead);
     body.add(leftLimb, rightLimb);
   } else if (kind === 'golem' || kind === 'sentinel') {
     // Arcane Golem / Sentinel: Porous fractured stone boulders + glowing cyan crystal core & spires!
@@ -1697,4 +2005,64 @@ export function createMonsterMeshRig(
     bladeMaterial,
     isBoss,
   };
+}
+
+export function animateMonsterRig(
+  rig: MonsterMeshRig,
+  isMoving: boolean,
+  attackAnimTimer: number,
+  telegraphTimer: number,
+  enraged: boolean,
+  elapsed: number,
+  dt: number,
+  kind: string
+) {
+  const alpha = 1 - Math.exp(-14 * dt);
+
+  if (telegraphTimer > 0) {
+    // Clear attack windup: lean back & raise weapon/limbs high before strike
+    const pulse = Math.sin(elapsed * 22) * 0.08;
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, -0.22 + pulse, alpha);
+    rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, 0.14, alpha);
+    rig.rightLimb.rotation.x = THREE.MathUtils.lerp(rig.rightLimb.rotation.x, -2.15, alpha);
+    rig.leftLimb.rotation.x = THREE.MathUtils.lerp(rig.leftLimb.rotation.x, -1.55, alpha);
+    if (rig.wingsGroup) {
+      rig.wingsGroup.rotation.z = Math.sin(elapsed * 16) * 0.22;
+    }
+    return;
+  }
+
+  if (attackAnimTimer > 0) {
+    // Crisp forward cleave / lunge
+    const p = 1 - Math.min(1, attackAnimTimer / 0.44);
+    const slam = Math.sin(p * Math.PI);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 0.28 * slam, alpha);
+    rig.rightLimb.rotation.x = THREE.MathUtils.lerp(rig.rightLimb.rotation.x, -1.9 + p * 2.85, alpha);
+    rig.leftLimb.rotation.x = THREE.MathUtils.lerp(rig.leftLimb.rotation.x, -0.6 + p * 1.1, alpha);
+    if (rig.wingsGroup) {
+      rig.wingsGroup.rotation.x = 0.22 * slam;
+    }
+    return;
+  }
+
+  if (isMoving) {
+    const strideFreq = kind === 'wolf' || kind === 'stalker' ? 11.5 : rig.isBoss ? 5.8 : 8.2;
+    const swing = Math.sin(elapsed * strideFreq);
+    rig.body.position.y = Math.abs(swing) * (rig.isBoss ? 0.11 : 0.08);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 0.09, alpha);
+    rig.leftLimb.rotation.x = swing * 0.48;
+    rig.rightLimb.rotation.x = -swing * 0.48;
+  } else {
+    const breath = Math.sin(elapsed * 2.6);
+    rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, breath * 0.04, alpha);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 0, alpha);
+    rig.leftLimb.rotation.x = THREE.MathUtils.lerp(rig.leftLimb.rotation.x, breath * 0.06, alpha);
+    rig.rightLimb.rotation.x = THREE.MathUtils.lerp(rig.rightLimb.rotation.x, -breath * 0.06, alpha);
+  }
+
+  if (rig.wingsGroup) {
+    const flapSpeed = enraged ? 9.5 : 4.2;
+    const flap = Math.sin(elapsed * flapSpeed) * (enraged ? 0.25 : 0.12);
+    rig.wingsGroup.rotation.x = THREE.MathUtils.lerp(rig.wingsGroup.rotation.x, 0.1 + flap, alpha);
+  }
 }

@@ -85,10 +85,10 @@ export function RoomModal({
         </div>
 
         <div className="grid grid-cols-12 gap-5 overflow-y-auto p-5">
-          {/* Left: 5 Progression Maps */}
+          {/* Left: 8 Progression Maps */}
           <div className="col-span-7 space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
-              5 Wilayah Progresi (Terbuka Berurutan)
+              8 Wilayah Progresi (Terbuka Berurutan)
             </h3>
             {MAP_DEFINITIONS.map((m) => {
               const unlocked = profile.unlocked_maps.includes(m.id);
@@ -118,7 +118,19 @@ export function RoomModal({
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-400">
                       <span className="font-mono-num">Map {m.id}</span>
                       <span>·</span>
-                      <span className={m.id >= 3 ? 'text-rose-300' : 'text-sky-300'}>{m.theme}</span>
+                      <span
+                        className={
+                          m.id >= 5
+                            ? 'text-rose-300'
+                            : m.id === 4
+                            ? 'text-purple-300'
+                            : m.id === 3
+                            ? 'text-cyan-300'
+                            : 'text-sky-300'
+                        }
+                      >
+                        {m.theme}
+                      </span>
                       <span>·</span>
                       <span>Rec. Lv.{m.recommendedLevel}</span>
                       <span>·</span>

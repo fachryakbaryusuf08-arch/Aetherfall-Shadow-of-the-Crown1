@@ -22,8 +22,9 @@ import {
   makeGearItemFromTemplate,
   resolveItemDetails,
 } from '../data/gameData';
+import { sortInventoryItems } from '../game/combatMath';
 import { soundEngine } from '../audio/soundEngine';
-import type { GearSlot, InventoryGearItem, PlayerProfile } from '../types/game';
+import type { GearSlot, InventoryGearItem, InventorySortMode, PlayerProfile } from '../types/game';
 
 interface ShopModalProps {
   profile: PlayerProfile;
@@ -46,6 +47,7 @@ function formatStatDelta(diff: number, suffix = ''): { text: string; cls: string
 
 export function ShopModal({ profile, onUpdateProfile, onClose }: ShopModalProps) {
   const [tab, setTab] = useState<BagTab>('weapon');
+  const [sortMode, setSortMode] = useState<InventorySortMode>('rarity');
   const [selectedUid, setSelectedUid] = useState<string | null>(
     profile.equipped_weapon || profile.gearItems[0]?.uid || null
   );
@@ -71,9 +73,26 @@ export function ShopModal({ profile, onUpdateProfile, onClose }: ShopModalProps)
     return profile.gearItems.find((g) => g.uid === uid);
   };
 
-  const weapons = useMemo(() => profile.gearItems.filter((g) => g.slot === 'weapon'), [profile.gearItems]);
-  const armors = useMemo(() => profile.gearItems.filter((g) => g.slot === 'armor'), [profile.gearItems]);
-  const relics = useMemo(() => profile.gearItems.filter((g) => g.slot === 'relic'), [profile.gearItems]);
+  const equippedSet = useMemo(() => {
+    const s = new Set<string>();
+    if (profile.equipped_weapon) s.add(profile.equipped_weapon);
+    if (profile.equipped_armor) s.add(profile.equipped_armor);
+    if (profile.meta.equippedRelicUid) s.add(profile.meta.equippedRelicUid);
+    return s;
+  }, [profile.equipped_weapon, profile.equipped_armor, profile.meta.equippedRelicUid]);
+
+  const weapons = useMemo(
+    () => sortInventoryItems(profile.gearItems.filter((g) => g.slot === 'weapon'), equippedSet, sortMode),
+    [profile.gearItems, equippedSet, sortMode]
+  );
+  const armors = useMemo(
+    () => sortInventoryItems(profile.gearItems.filter((g) => g.slot === 'armor'), equippedSet, sortMode),
+    [profile.gearItems, equippedSet, sortMode]
+  );
+  const relics = useMemo(
+    () => sortInventoryItems(profile.gearItems.filter((g) => g.slot === 'relic'), equippedSet, sortMode),
+    [profile.gearItems, equippedSet, sortMode]
+  );
 
   const activeGearList = tab === 'weapon' ? weapons : tab === 'armor' ? armors : tab === 'relic' ? relics : [];
 
@@ -306,7 +325,29 @@ export function ShopModal({ profile, onUpdateProfile, onClose }: ShopModalProps)
             </button>
           </div>
 
-          {msg && <span className="text-xs font-medium text-amber-300">{msg}</span>}
+          <div className="flex items-center gap-3">
+            {msg && <span className="text-xs font-medium text-amber-300">{msg}</span>}
+            {isBagGearTab && (
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="inv-sort-select" className="text-[11px] font-semibold text-stone-400">
+                  Urutkan:
+                </label>
+                <select
+                  id="inv-sort-select"
+                  value={sortMode}
+                  onChange={(e) => {
+                    soundEngine.playSfx('click');
+                    setSortMode(e.target.value as InventorySortMode);
+                  }}
+                  className="rounded-lg border border-stone-700 bg-[#111623] px-2.5 py-1 text-xs font-semibold text-amber-200 outline-none focus:border-amber-400"
+                >
+                  <option value="rarity">Rarity Tertinggi</option>
+                  <option value="power">ATK/DEF Tertinggi</option>
+                  <option value="newest">Terbaru Didapat</option>
+                </select>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Body Content */}

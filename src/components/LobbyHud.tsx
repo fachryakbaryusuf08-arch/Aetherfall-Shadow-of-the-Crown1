@@ -28,9 +28,14 @@ import {
   computePlayerCombatStats,
   expForNextLevel,
 } from '../data/gameData';
+import {
+  JOYSTICK_MIN_TOP_Y,
+  clampJoystickOrigin,
+  isValidJoystickStart,
+} from '../game/combatMath';
 import type { EngineHudSnapshot } from '../game/AetherfallEngine';
 import { normalizeDailyQuests } from '../services/playerService';
-import type { ClassType, CloudSyncStatus, PlayerProfile, RoomData, RoomPlayerState } from '../types/game';
+import type { ClassType, CloudSyncStatus, GameSettings, PlayerProfile, RoomData, RoomPlayerState } from '../types/game';
 import {
   ClassEmblem,
   DashRollEmblem,
@@ -41,6 +46,7 @@ import { MinimapRadar } from './MinimapRadar';
 
 interface LobbyHudProps {
   profile: PlayerProfile;
+  settings: GameSettings;
   hud: EngineHudSnapshot;
   cloudStatus: CloudSyncStatus;
   isFullscreen: boolean;
@@ -66,6 +72,7 @@ const JOYSTICK_MAX_RADIUS = 56;
 
 export function LobbyHud({
   profile,
+  settings,
   hud,
   cloudStatus,
   isFullscreen,
@@ -94,6 +101,19 @@ export function LobbyHud({
   onJoystickMoveRef.current = onJoystickMove;
   const [joyActiveAnchor, setJoyActiveAnchor] = useState<{ left: number; top: number } | null>(null);
   const [joyKnob, setJoyKnob] = useState({ x: 0, y: 0 });
+
+  const btnScale = Math.max(0.8, Math.min(1.5, settings.buttonScale ?? 1.2));
+  const btnOpacity = Math.max(0.4, Math.min(1.0, settings.buttonOpacity ?? 0.95));
+  const edgePad = Math.max(8, Math.min(40, settings.edgePadding ?? 16));
+
+  const attackSize = Math.round(70 * btnScale);
+  const skillSize = Math.round(46 * btnScale);
+  const dashSize = Math.round(46 * btnScale);
+  const utilitySize = Math.round(40 * btnScale);
+  const joySize = Math.round(104 * btnScale);
+  const joyKnobSize = Math.round(40 * btnScale);
+  const comboSvgSize = attackSize + 10;
+  const comboRadius = attackSize / 2 + 1;
 
   const updateJoystick = (cx: number, cy: number) => {
     let dx = cx - joyOriginClient.current.x;
@@ -140,9 +160,13 @@ export function LobbyHud({
 
   const handleJoyDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (joyPointerId.current !== null) return;
     const zone = joyZoneRef.current;
     if (!zone) return;
+    if (!isValidJoystickStart(e.clientX, e.clientY, window.innerWidth, JOYSTICK_MIN_TOP_Y)) {
+      return;
+    }
     joyPointerId.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -150,8 +174,16 @@ export function LobbyHud({
       // Fallback handled by window listeners
     }
     const rect = zone.getBoundingClientRect();
-    joyOriginClient.current = { x: e.clientX, y: e.clientY };
-    setJoyActiveAnchor({ left: e.clientX - rect.left, top: e.clientY - rect.top });
+    const clamped = clampJoystickOrigin(
+      e.clientX,
+      e.clientY,
+      window.innerWidth,
+      window.innerHeight,
+      JOYSTICK_MIN_TOP_Y,
+      Math.max(24, edgePad + 12)
+    );
+    joyOriginClient.current = clamped;
+    setJoyActiveAnchor({ left: clamped.x - rect.left, top: clamped.y - rect.top });
     updateJoystick(e.clientX, e.clientY);
   };
 
@@ -187,7 +219,7 @@ export function LobbyHud({
   );
   const activeElem = ELEMENT_META[hud.activeWeaponElement];
 
-  const comboCircumference = 2 * Math.PI * 30;
+  const comboCircumference = 2 * Math.PI * comboRadius;
   const comboDashOffset = comboCircumference * (1 - hud.comboStep / 3);
 
   const fireAction = (e: React.PointerEvent, action: () => void, playClick = true) => {
@@ -195,6 +227,10 @@ export function LobbyHud({
     e.preventDefault();
     if (playClick) soundEngine.playSfx('click');
     action();
+  };
+
+  const stopBubble = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
   };
 
   return (
@@ -427,7 +463,12 @@ export function LobbyHud({
         </div>
 
         {/* Top-Right: Resources, Static Cloud Sync, Settings, Fullscreen + Circular Minimap Radar */}
-        <div className="pointer-events-auto flex items-start gap-2.5 shrink-0">
+        <div
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={stopBubble}
+          className="pointer-events-auto flex items-start gap-2.5 shrink-0 touch-none"
+        >
           <div className="flex flex-col items-end gap-1.5">
             <div className="hidden lg:flex items-center gap-2.5 df-glass rounded-sm px-3 py-1.5 text-xs font-mono-num">
               <span className="flex items-center gap-1 text-amber-300 font-bold">
@@ -464,7 +505,7 @@ export function LobbyHud({
               <button
                 type="button"
                 onClick={() => { soundEngine.playSfx('click'); onOpenSettings(); }}
-                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:border-[#f2d492] hover:text-[#e5c98b]"
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:border-[#f2d492] hover:text-[#e5c98b] touch-none"
                 title="Pengaturan Sistem & Kode Redeem"
                 aria-label="Pengaturan"
               >
@@ -474,7 +515,7 @@ export function LobbyHud({
               <button
                 type="button"
                 onClick={() => { soundEngine.playSfx('click'); onToggleFullscreen(); }}
-                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:border-[#f2d492] hover:text-[#e5c98b]"
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:border-[#f2d492] hover:text-[#e5c98b] touch-none"
                 title="Layar Penuh"
                 aria-label="Layar Penuh"
               >
@@ -493,30 +534,48 @@ export function LobbyHud({
         </div>
       </div>
 
-      {/* Left Floating Movement Zone in Lobby (for walking to Training Dummies on touch/mobile) */}
+      {/* Left 45% Below-HUD Floating Movement Zone in Lobby */}
       <div
         ref={joyZoneRef}
         onPointerDown={handleJoyDown}
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
-        className="pointer-events-auto fixed left-0 top-28 bottom-20 w-[34vw] touch-none select-none z-10"
+        style={{ top: JOYSTICK_MIN_TOP_Y }}
+        className="pointer-events-auto fixed left-0 bottom-0 w-[45vw] touch-none select-none z-10"
       >
         <div
           style={
             joyActiveAnchor
-              ? { left: joyActiveAnchor.left, top: joyActiveAnchor.top, transform: 'translate(-50%, -50%)' }
-              : { left: 64, bottom: 20 }
+              ? {
+                  left: joyActiveAnchor.left,
+                  top: joyActiveAnchor.top,
+                  transform: 'translate(-50%, -50%)',
+                  width: joySize,
+                  height: joySize,
+                  opacity: btnOpacity,
+                }
+              : {
+                  left: Math.max(24, edgePad + 44),
+                  bottom: Math.max(64, edgePad + 48),
+                  width: joySize,
+                  height: joySize,
+                  opacity: Math.min(0.38, btnOpacity * 0.38),
+                }
           }
-          className={`pointer-events-none absolute flex h-28 w-28 items-center justify-center rounded-full border-2 transition-opacity duration-150 ${
+          className={`pointer-events-none absolute flex items-center justify-center rounded-full border-2 transition-opacity duration-150 ${
             joyActiveAnchor
-              ? 'border-[#f4e4bc]/85 bg-[#0b0e17]/70 opacity-100 shadow-[0_0_24px_rgba(200,169,110,0.3)]'
-              : 'border-[#C8A96E]/30 bg-[#0b0e17]/20 opacity-25'
+              ? 'border-[#f4e4bc]/85 bg-[#0b0e17]/70 shadow-[0_0_24px_rgba(200,169,110,0.3)]'
+              : 'border-[#C8A96E]/30 bg-[#0b0e17]/20'
           }`}
         >
           <div
-            style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
-            className="h-10 w-10 rounded-full border border-[#fef3c7]/90 bg-gradient-to-br from-[#e5c98b]/75 to-[#8a6a32]/85 shadow-lg"
+            style={{
+              width: joyKnobSize,
+              height: joyKnobSize,
+              transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+            }}
+            className="rounded-full border border-[#fef3c7]/90 bg-gradient-to-br from-[#e5c98b]/75 to-[#8a6a32]/85 shadow-lg"
           />
         </div>
       </div>
@@ -524,6 +583,9 @@ export function LobbyHud({
       {/* Bottom Row: Dark-Fantasy Lobby Dock + Contextual Training Combat Buttons */}
       <div className="relative flex items-end justify-between gap-4 z-20">
         <div
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={stopBubble}
           className={`flex flex-col ${
             hud.nearTrainingDummy ? 'items-start' : 'mx-auto items-center'
           }`}
@@ -617,11 +679,24 @@ export function LobbyHud({
 
         {/* Contextual Practice Combat Controls (only visible near Training Dummies) */}
         {hud.nearTrainingDummy && (
-          <div className="pointer-events-auto flex items-end gap-2 touch-none shrink-0">
+          <div
+            onPointerDown={stopBubble}
+            onMouseDown={stopBubble}
+            onClick={stopBubble}
+            style={{
+              opacity: btnOpacity,
+              paddingRight: Math.max(0, edgePad - 8),
+              paddingBottom: Math.max(0, edgePad - 8),
+            }}
+            className="pointer-events-auto flex items-end gap-2.5 touch-none shrink-0"
+          >
             <button
               type="button"
               onPointerDown={(e) => fireAction(e, onToggleLock)}
-              className={`flex h-10 w-10 items-center justify-center rounded-full border text-xs font-bold transition ${
+              onMouseDown={stopBubble}
+              onClick={stopBubble}
+              style={{ width: utilitySize, height: utilitySize }}
+              className={`flex items-center justify-center rounded-full border text-xs font-bold transition touch-none ${
                 hud.lockedTarget
                   ? 'border-rose-400 bg-rose-700/90 text-white shadow-[0_0_14px_rgba(239,68,68,0.5)]'
                   : 'df-glass text-stone-200 hover:border-[#e5c98b]'
@@ -629,10 +704,10 @@ export function LobbyHud({
               title="Lock-On Target (Tab)"
               aria-label="Lock-On Target"
             >
-              <Crosshair className="h-4 w-4" />
+              <Crosshair style={{ width: Math.round(utilitySize * 0.42), height: Math.round(utilitySize * 0.42) }} />
             </button>
 
-            <div className="flex items-end gap-1.5 pb-1">
+            <div className="flex items-end gap-2 pb-1">
               {cls.skills.map((sk) => {
                 const cd = hud.skillCooldowns[sk.key];
                 const pct = Math.max(0, Math.min(1, cd / Math.max(0.1, sk.cooldown)));
@@ -646,10 +721,18 @@ export function LobbyHud({
                         if (disabled) return;
                         fireAction(e, () => onSkill(sk.key), false);
                       }}
-                      className="df-glass relative flex h-12 w-12 flex-col items-center justify-center overflow-hidden rounded-full text-stone-100 hover:border-[#f2d492] disabled:opacity-60 transition"
+                      onMouseDown={stopBubble}
+                      onClick={stopBubble}
+                      style={{ width: skillSize, height: skillSize }}
+                      className="df-glass relative flex flex-col items-center justify-center overflow-hidden rounded-full text-stone-100 hover:border-[#f2d492] disabled:opacity-60 transition touch-none"
                       title={`${sk.name} (${sk.element})`}
+                      aria-label={`Skill ${sk.key}: ${sk.name}`}
                     >
-                      <SkillEmblem slot={sk.key} element={sk.element} className="h-4 w-4" />
+                      <SkillEmblem
+                        slot={sk.key}
+                        element={sk.element}
+                        style={{ width: Math.round(skillSize * 0.36), height: Math.round(skillSize * 0.36) }}
+                      />
                       <span className="font-mono-num text-[9px] font-bold text-[#e5c98b]">{sk.key}</span>
                       {cd > 0 && (
                         <span
@@ -670,7 +753,7 @@ export function LobbyHud({
               })}
             </div>
 
-            <div className="flex flex-col items-center gap-1.5">
+            <div className="flex flex-col items-center gap-2">
               {(() => {
                 const dashCd = hud.skillCooldowns.dash;
                 const dashPct = Math.max(0, Math.min(1, dashCd / DASH_COOLDOWN));
@@ -682,11 +765,14 @@ export function LobbyHud({
                       if (dashCd > 0) return;
                       fireAction(e, onDash, false);
                     }}
-                    className="df-glass relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border-sky-400/65 bg-sky-950/75 text-sky-100 hover:border-sky-300 disabled:opacity-60"
+                    onMouseDown={stopBubble}
+                    onClick={stopBubble}
+                    style={{ width: dashSize, height: dashSize }}
+                    className="df-glass relative flex items-center justify-center overflow-hidden rounded-full border-sky-400/65 bg-sky-950/75 text-sky-100 hover:border-sky-300 disabled:opacity-60 touch-none"
                     title="Dash (Space)"
                     aria-label="Dash"
                   >
-                    <DashRollEmblem className="h-5 w-5" />
+                    <DashRollEmblem style={{ width: Math.round(dashSize * 0.42), height: Math.round(dashSize * 0.42) }} />
                     {dashCd > 0 && (
                       <span
                         style={{
@@ -701,22 +787,30 @@ export function LobbyHud({
                 );
               })()}
 
-              <div className="relative flex items-center justify-center">
+              <div className="relative flex items-center justify-center" style={{ width: attackSize, height: attackSize }}>
                 <svg
-                  width="68"
-                  height="68"
-                  viewBox="0 0 68 68"
-                  className="pointer-events-none absolute -inset-1 -rotate-90"
+                  width={comboSvgSize}
+                  height={comboSvgSize}
+                  viewBox={`0 0 ${comboSvgSize} ${comboSvgSize}`}
+                  className="pointer-events-none absolute -rotate-90"
+                  style={{ left: -5, top: -5 }}
                   aria-hidden="true"
                 >
-                  <circle cx="34" cy="34" r="30" fill="none" stroke="rgba(200, 169, 110, 0.25)" strokeWidth="2.5" />
                   <circle
-                    cx="34"
-                    cy="34"
-                    r="30"
+                    cx={comboSvgSize / 2}
+                    cy={comboSvgSize / 2}
+                    r={comboRadius}
+                    fill="none"
+                    stroke="rgba(200, 169, 110, 0.25)"
+                    strokeWidth="3"
+                  />
+                  <circle
+                    cx={comboSvgSize / 2}
+                    cy={comboSvgSize / 2}
+                    r={comboRadius}
                     fill="none"
                     stroke={activeElem.cssHex}
-                    strokeWidth="3"
+                    strokeWidth="3.5"
                     strokeDasharray={comboCircumference}
                     strokeDashoffset={comboDashOffset}
                     strokeLinecap="round"
@@ -725,11 +819,18 @@ export function LobbyHud({
                 <button
                   type="button"
                   onPointerDown={(e) => fireAction(e, onAttack, false)}
-                  style={{ borderColor: activeElem.cssHex }}
-                  className="relative flex h-[60px] w-[60px] flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] text-stone-950 shadow-xl active:scale-95"
+                  onMouseDown={stopBubble}
+                  onClick={stopBubble}
+                  style={{
+                    width: attackSize,
+                    height: attackSize,
+                    borderColor: activeElem.cssHex,
+                  }}
+                  aria-label="SERANG"
+                  className="relative flex flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] text-stone-950 shadow-xl active:scale-95 touch-none"
                 >
-                  <SwordEmblem className="h-5 w-5" />
-                  <span className="font-display text-[9px] font-extrabold leading-none">SERANG</span>
+                  <SwordEmblem style={{ width: Math.round(attackSize * 0.34), height: Math.round(attackSize * 0.34) }} />
+                  <span className="font-display text-[10px] font-extrabold leading-none">SERANG</span>
                   <span className="font-mono-num text-[8px] font-black text-stone-950/90 mt-0.5">
                     {hud.comboStep}/3
                   </span>

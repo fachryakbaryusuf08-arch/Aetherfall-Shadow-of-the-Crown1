@@ -12,6 +12,8 @@ export interface ObstacleCollider {
 export interface AnimatedEnvHandle {
   update: (elapsed: number, dt: number) => void;
   poisonZones: { x: number; z: number; radius: number }[];
+  lavaZones: { x: number; z: number; radius: number }[];
+  hasIceFloor: boolean;
   colliders: ObstacleCollider[];
   dispose: () => void;
 }
@@ -330,6 +332,11 @@ export function buildLobbyEnvironment(
   sun.shadow.normalBias = 0.02;
   envGroup.add(sun);
 
+  // Contrasting Rim Backlight so hero silhouette & armor edges gleam
+  const rimLight = new THREE.DirectionalLight(0x60a5fa, 1.05);
+  rimLight.position.set(-20, 14, -22);
+  envGroup.add(rimLight);
+
   const cobblePbr = createPbrTextureSet('#323846', '#4b5563', 'cobble', maxAnisotropy, 16);
   const stonePbr = createPbrTextureSet('#3e4454', '#1f2937', 'cobble', maxAnisotropy, 4);
 
@@ -526,6 +533,8 @@ export function buildLobbyEnvironment(
 
   return {
     poisonZones: [],
+    lavaZones: [],
+    hasIceFloor: false,
     colliders,
     update: (elapsed: number, dt: number) => {
       mysticCrystal.rotation.y = elapsed * 1.1;
@@ -589,12 +598,30 @@ export function buildBattleMapEnvironment(
   sun.shadow.normalBias = 0.02;
   envGroup.add(sun);
 
-  const patternMap: Record<number, 'grass' | 'arcane' | 'crypt' | 'swamp' | 'cathedral'> = {
+  // Contrasting Rim Backlight tuned per biome
+  const rimColors: Record<number, number> = {
+    1: 0xfef08a,
+    2: 0x38bdf8,
+    3: 0x7dd3fc,
+    4: 0xa855f7,
+    5: 0xfb7185,
+    6: 0x2dd4bf,
+    7: 0xf97316,
+    8: 0xef4444,
+  };
+  const rimLight = new THREE.DirectionalLight(rimColors[mapId] || 0x7dd3fc, mapId >= 6 ? 1.25 : 0.95);
+  rimLight.position.set(-28, 18, -32);
+  envGroup.add(rimLight);
+
+  const patternMap: Record<number, 'grass' | 'arcane' | 'ice' | 'crypt' | 'swamp' | 'abyss' | 'volcanic' | 'cathedral'> = {
     1: 'grass',
     2: 'arcane',
-    3: 'crypt',
-    4: 'swamp',
-    5: 'cathedral',
+    3: 'ice',
+    4: 'crypt',
+    5: 'swamp',
+    6: 'abyss',
+    7: 'volcanic',
+    8: 'cathedral',
   };
   const groundPbr = createPbrTextureSet(
     mapDef.groundColor,
@@ -604,6 +631,21 @@ export function buildBattleMapEnvironment(
     26
   );
 
+  const groundEmissiveColors: Record<number, number> = {
+    2: 0x0ea5e9,
+    3: 0x38bdf8,
+    6: 0x14b8a6,
+    7: 0xf97316,
+    8: 0xff4500,
+  };
+  const groundEmissiveIntensity: Record<number, number> = {
+    2: 0.65,
+    3: 0.38,
+    6: 0.95,
+    7: 1.45,
+    8: 1.55,
+  };
+
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(300, 300),
     new THREE.MeshStandardMaterial({
@@ -612,22 +654,33 @@ export function buildBattleMapEnvironment(
       bumpScale: 0.06,
       roughnessMap: groundPbr.roughnessMap,
       emissiveMap: groundPbr.emissiveMap,
-      emissive: new THREE.Color(mapId === 5 ? 0xff4500 : mapId === 2 ? 0x0ea5e9 : 0x000000),
-      emissiveIntensity: mapId === 5 ? 1.55 : mapId === 2 ? 0.65 : 0,
-      roughness: 0.9,
-      metalness: mapId === 2 || mapId === 5 ? 0.22 : 0.05,
+      emissive: new THREE.Color(groundEmissiveColors[mapId] || 0x000000),
+      emissiveIntensity: groundEmissiveIntensity[mapId] || 0,
+      roughness: mapId === 3 ? 0.22 : mapId === 6 ? 0.42 : 0.88,
+      metalness: mapId === 3 ? 0.28 : mapId === 2 || mapId === 6 || mapId === 7 || mapId === 8 ? 0.24 : 0.06,
+      envMapIntensity: mapId === 3 ? 1.35 : 1.0,
     })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   envGroup.add(ground);
 
+  const boundaryColors: Record<number, number> = {
+    1: 0xd9a044,
+    2: 0x38bdf8,
+    3: 0x7dd3fc,
+    4: 0x94a3b8,
+    5: 0xdc2626,
+    6: 0x2dd4bf,
+    7: 0xf97316,
+    8: 0xa855f7,
+  };
   const arenaBoundary = new THREE.Mesh(
     new THREE.RingGeometry(51.4, 52.3, 80),
     new THREE.MeshBasicMaterial({
-      color: mapId === 2 ? 0x38bdf8 : mapId === 4 ? 0xdc2626 : mapId === 5 ? 0xa855f7 : 0xd9a044,
+      color: boundaryColors[mapId] || 0xd9a044,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.4,
       side: THREE.DoubleSide,
     })
   );
@@ -641,6 +694,8 @@ export function buildBattleMapEnvironment(
   const floatingCitadels: THREE.Group[] = [];
   const poisonZones: { x: number; z: number; radius: number }[] = [];
   const poisonMeshes: THREE.Mesh[] = [];
+  const lavaZones: { x: number; z: number; radius: number }[] = [];
+  const lavaMeshes: THREE.Mesh[] = [];
   const colliders: ObstacleCollider[] = [];
   const stainedGlassMats: THREE.MeshPhysicalMaterial[] = [];
   let lightningLight: THREE.PointLight | null = null;
@@ -654,6 +709,7 @@ export function buildBattleMapEnvironment(
     roughnessMap: stonePbr.roughnessMap,
     roughness: 0.82,
     metalness: 0.18,
+    envMapIntensity: 0.95,
   });
 
   if (mapId === 1) {
@@ -699,14 +755,13 @@ export function buildBattleMapEnvironment(
         addAetherCrystalCluster(envGroup, Math.cos(a) * 48, 0, Math.sin(a) * 48, 0.9, 0x38bdf8, !isSoftwareGl, floatCrystals, lights);
       }
     }
-    // Scenic side ruin pillars framing the forward expedition path
     [[-22, 6], [22, 6], [-24, -14], [24, -14]].forEach(([px, pz]) => {
       buildCarvedPillar(envGroup, px, pz, 4.8, 0.65, stoneMat, trunkMat);
       colliders.push({ x: px, z: pz, radius: 1.15, height: 5 });
     });
     ambientMotes = addAmbientParticles(envGroup, 210, 48, 8, 0xfef08a, 0.1);
   } else if (mapId === 2) {
-    // Aetherium Citadel: Expanded 52m carved pillars, glowing blue crystal clusters & floating citadels
+    // Aetherium Citadel
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.25, metalness: 0.78 });
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
@@ -725,7 +780,52 @@ export function buildBattleMapEnvironment(
     floatingCitadels.push(addFloatingGothicCitadel(envGroup, 60, 25, -56, 1.8, stoneMat, 0x38bdf8));
     ambientMotes = addAmbientParticles(envGroup, 230, 48, 10, 0x7dd3fc, 0.11);
   } else if (mapId === 3) {
-    // Whispering Catacombs: Expanded 52m ruined cathedral arches & flanking crypt pillars
+    // Frostpeak Sanctum (NEW): Jagged ice spires, frosted pillars, icy floor & falling snowstorm
+    const iceMat = new THREE.MeshPhysicalMaterial({
+      color: 0xbae6fd,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.45,
+      roughness: 0.12,
+      metalness: 0.2,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.88,
+      envMapIntensity: 1.35,
+    });
+    const frostStoneMat = new THREE.MeshStandardMaterial({
+      map: stonePbr.map,
+      bumpMap: stonePbr.bumpMap,
+      bumpScale: 0.055,
+      color: 0x94a3b8,
+      roughness: 0.6,
+      metalness: 0.25,
+    });
+    const frostTrim = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, roughness: 0.2, metalness: 0.75 });
+
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const r = 51.5 + (i % 3) * 3.5;
+      const sx = Math.cos(a) * r;
+      const sz = Math.sin(a) * r;
+      const h = 6.5 + (i % 4) * 2.4;
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(1.4 + (i % 3) * 0.45, h, 5), iceMat);
+      spire.position.set(sx, h * 0.46, sz);
+      spire.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.12;
+      spire.castShadow = true;
+      envGroup.add(spire);
+      colliders.push({ x: sx, z: sz, radius: 1.6, height: h });
+
+      if (i % 4 === 0) {
+        addAetherCrystalCluster(envGroup, Math.cos(a) * 47.5, 0, Math.sin(a) * 47.5, 1.05, 0x7dd3fc, !isSoftwareGl && i < 10, floatCrystals, lights);
+      }
+    }
+    [[-22, 6], [22, 6], [-23, -15], [23, -15]].forEach(([px, pz]) => {
+      buildCarvedPillar(envGroup, px, pz, 6.2, 0.75, frostStoneMat, frostTrim);
+      colliders.push({ x: px, z: pz, radius: 1.25, height: 6.4 });
+    });
+    ambientMotes = addAmbientParticles(envGroup, 420, 52, 15, 0xe0f2fe, 0.12);
+  } else if (mapId === 4) {
+    // Whispering Catacombs
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x52525b, roughness: 0.45, metalness: 0.65 });
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
@@ -742,8 +842,8 @@ export function buildBattleMapEnvironment(
       colliders.push({ x: px, z: pz, radius: 1.2, height: 6 });
     });
     ambientMotes = addAmbientParticles(envGroup, 200, 46, 6, 0x94a3b8, 0.1);
-  } else if (mapId === 4) {
-    // Crimson Swamp: Expanded 52m dead bark pillars & 6 pulsing toxic poison pools
+  } else if (mapId === 5) {
+    // Crimson Swamp: Dead bark spires & 6 pulsing toxic poison pools
     const deadMat = new THREE.MeshStandardMaterial({ color: 0x2b181d, roughness: 0.92 });
     for (let i = 0; i < 24; i++) {
       const a = (i / 24) * Math.PI * 2;
@@ -776,8 +876,91 @@ export function buildBattleMapEnvironment(
       poisonMeshes.push(pool);
     });
     ambientMotes = addAmbientParticles(envGroup, 220, 48, 7, 0xf43f5e, 0.11);
-  } else if (mapId === 5) {
-    // Obsidian Cathedral: Grand 52m gothic cathedral nave, broken stained glass flashing in storm lightning, floating citadels & rising embers!
+  } else if (mapId === 6) {
+    // Sunken Abyssal Ruins (NEW): Bioluminescent teal coral, sunken temple arches & rising ocean bubbles
+    const abyssStoneMat = new THREE.MeshStandardMaterial({
+      map: stonePbr.map,
+      bumpMap: stonePbr.bumpMap,
+      bumpScale: 0.06,
+      color: 0x0f3b4a,
+      roughness: 0.52,
+      metalness: 0.25,
+    });
+    const coralTrim = new THREE.MeshStandardMaterial({
+      color: 0x2dd4bf,
+      emissive: 0x0d9488,
+      emissiveIntensity: 0.9,
+      roughness: 0.22,
+      metalness: 0.5,
+    });
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const px = Math.cos(a) * 51;
+      const pz = Math.sin(a) * 51;
+      buildCathedralRuinedArch(envGroup, px, pz, -a + Math.PI / 2, abyssStoneMat, coralTrim, 0x2dd4bf, true, stainedGlassMats);
+      colliders.push({ x: px, z: pz, radius: 2.2, height: 8 });
+      if (i % 2 === 1) {
+        addAetherCrystalCluster(envGroup, Math.cos(a) * 47, 0, Math.sin(a) * 47, 1.1, 0x2dd4bf, !isSoftwareGl && i < 8, floatCrystals, lights);
+      }
+    }
+    [[-21, 7], [21, 7], [-22, -16], [22, -16]].forEach(([px, pz]) => {
+      buildCarvedPillar(envGroup, px, pz, 6.2, 0.74, abyssStoneMat, coralTrim);
+      colliders.push({ x: px, z: pz, radius: 1.25, height: 6.4 });
+    });
+    ambientMotes = addAmbientParticles(envGroup, 300, 50, 14, 0x5eead4, 0.12);
+  } else if (mapId === 7) {
+    // Ashen Forges of Volcanis (NEW): Obsidian forge monoliths, molten lava pools & rising fiery ash
+    const basaltMat = new THREE.MeshStandardMaterial({
+      map: stonePbr.map,
+      bumpMap: stonePbr.bumpMap,
+      bumpScale: 0.065,
+      color: 0x1e1311,
+      roughness: 0.65,
+      metalness: 0.45,
+    });
+    const moltenTrim = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 1.5,
+      roughness: 0.25,
+      metalness: 0.7,
+    });
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2;
+      const px = Math.cos(a) * 51.5;
+      const pz = Math.sin(a) * 51.5;
+      buildCarvedPillar(envGroup, px, pz, 7.6 + (i % 2) * 1.4, 0.9, basaltMat, moltenTrim);
+      colliders.push({ x: px, z: pz, radius: 1.4, height: 8.5 });
+      if (i % 3 === 0) {
+        addTorch(envGroup, Math.cos(a) * 47, 2.7, Math.sin(a) * 47, 0xf97316, !isSoftwareGl && i < 9, flames, lights);
+      }
+    }
+    [[-21, 9], [21, 9], [-21, -15], [21, -15]].forEach(([px, pz]) => {
+      buildCarvedPillar(envGroup, px, pz, 6.6, 0.78, basaltMat, moltenTrim);
+      colliders.push({ x: px, z: pz, radius: 1.3, height: 7 });
+    });
+    const lCoords: [number, number][] = [
+      [-16, -15],
+      [16, -13],
+      [-17, 5],
+      [17, 7],
+      [-12, 23],
+      [13, 22],
+    ];
+    lCoords.forEach(([lx, lz]) => {
+      lavaZones.push({ x: lx, z: lz, radius: 3.6 });
+      const pool = new THREE.Mesh(
+        new THREE.CircleGeometry(3.6, 28),
+        new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.52, depthWrite: false })
+      );
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(lx, 0.04, lz);
+      envGroup.add(pool);
+      lavaMeshes.push(pool);
+    });
+    ambientMotes = addAmbientParticles(envGroup, 340, 48, 13, 0xfb923c, 0.13);
+  } else if (mapId === 8) {
+    // Obsidian Cathedral (Final Map): Grand 52m gothic cathedral nave, storm lightning & Malakor's domain
     const obsMat = new THREE.MeshStandardMaterial({
       map: stonePbr.map,
       bumpMap: stonePbr.bumpMap,
@@ -785,6 +968,7 @@ export function buildBattleMapEnvironment(
       color: 0x1a1a2a,
       roughness: 0.42,
       metalness: 0.62,
+      envMapIntensity: 1.15,
     });
     const goldTrim = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.28, metalness: 0.85 });
     for (let i = 0; i < 18; i++) {
@@ -823,6 +1007,8 @@ export function buildBattleMapEnvironment(
 
   return {
     poisonZones,
+    lavaZones,
+    hasIceFloor: mapId === 3,
     colliders,
     update: (elapsed: number, dt: number) => {
       floatCrystals.forEach((c, idx) => {
@@ -841,13 +1027,27 @@ export function buildBattleMapEnvironment(
         const mat = m.material as THREE.MeshBasicMaterial;
         mat.opacity = 0.22 + (Math.sin(elapsed * 2.5 + i) * 0.5 + 0.5) * 0.25;
       });
+      lavaMeshes.forEach((m, i) => {
+        const mat = m.material as THREE.MeshBasicMaterial;
+        mat.opacity = 0.36 + (Math.sin(elapsed * 3.1 + i) * 0.5 + 0.5) * 0.32;
+      });
       if (ambientMotes) {
-        ambientMotes.rotation.y += dt * (mapId === 5 ? 0.12 : 0.05);
-        if (mapId === 5) {
+        ambientMotes.rotation.y += dt * (mapId === 8 || mapId === 7 ? 0.12 : mapId === 3 ? 0.09 : 0.05);
+        if (mapId === 8 || mapId === 7 || mapId === 6) {
+          const speed = mapId === 6 ? 0.85 : 1.55;
           const pos = ambientMotes.geometry.attributes.position as THREE.BufferAttribute;
           for (let i = 0; i < pos.count; i++) {
-            let y = pos.getY(i) + dt * 1.55;
-            if (y > 12) y = 0.4;
+            let y = pos.getY(i) + dt * speed;
+            if (y > 13) y = 0.4;
+            pos.setY(i, y);
+          }
+          pos.needsUpdate = true;
+        } else if (mapId === 3) {
+          // Falling snowstorm in Frostpeak Sanctum
+          const pos = ambientMotes.geometry.attributes.position as THREE.BufferAttribute;
+          for (let i = 0; i < pos.count; i++) {
+            let y = pos.getY(i) - dt * 2.4;
+            if (y < 0.2) y = 14.5;
             pos.setY(i, y);
           }
           pos.needsUpdate = true;

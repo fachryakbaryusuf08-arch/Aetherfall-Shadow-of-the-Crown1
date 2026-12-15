@@ -24,8 +24,13 @@ import {
   expForNextLevel,
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
+import {
+  JOYSTICK_MIN_TOP_Y,
+  clampJoystickOrigin,
+  isValidJoystickStart,
+} from '../game/combatMath';
 import type { EngineHudSnapshot } from '../game/AetherfallEngine';
-import type { CloudSyncStatus, Difficulty, PlayerProfile, QuickChatMessage, RoomPlayerState } from '../types/game';
+import type { CloudSyncStatus, Difficulty, GameSettings, PlayerProfile, QuickChatMessage, RoomPlayerState } from '../types/game';
 import {
   ClassEmblem,
   DashRollEmblem,
@@ -38,6 +43,7 @@ import { QuickChatWidget } from './QuickChatWidget';
 
 interface BattleHudProps {
   profile: PlayerProfile;
+  settings: GameSettings;
   mapId: number;
   difficulty: Difficulty;
   hud: EngineHudSnapshot;
@@ -63,6 +69,7 @@ const JOYSTICK_MAX_RADIUS = 60;
 
 export function BattleHud({
   profile,
+  settings,
   mapId,
   difficulty,
   hud,
@@ -86,6 +93,20 @@ export function BattleHud({
   const cls = CLASS_DEFINITIONS[profile.active_class];
   const stats = computePlayerCombatStats(profile);
   const mapDef = MAP_DEFINITIONS.find((m) => m.id === mapId) || MAP_DEFINITIONS[0];
+
+  const btnScale = Math.max(0.8, Math.min(1.5, settings.buttonScale ?? 1.2));
+  const btnOpacity = Math.max(0.4, Math.min(1.0, settings.buttonOpacity ?? 0.95));
+  const edgePad = Math.max(8, Math.min(40, settings.edgePadding ?? 16));
+
+  // Base sizes scaled cleanly so default 1.2x yields SERANG >= 84px, Skills/Dash >= 56px, Potion/Lock >= 48px
+  const attackSize = Math.round(74 * btnScale);
+  const skillSize = Math.round(48 * btnScale);
+  const dashSize = Math.round(48 * btnScale);
+  const utilitySize = Math.round(42 * btnScale);
+  const joySize = Math.round(108 * btnScale);
+  const joyKnobSize = Math.round(42 * btnScale);
+  const comboSvgSize = attackSize + 10;
+  const comboRadius = attackSize / 2 + 1;
 
   // Multi-touch Left-45% Analog Virtual Joystick State (strictly isolated by pointerId)
   const joyZoneRef = useRef<HTMLDivElement | null>(null);
@@ -184,9 +205,15 @@ export function BattleHud({
 
   const handleJoyDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (joyPointerId.current !== null) return;
     const zone = joyZoneRef.current;
     if (!zone) return;
+
+    // Strict left-45% & below top-HUD isolation so right-side/top HUD taps never spawn joystick at (0,0)
+    if (!isValidJoystickStart(e.clientX, e.clientY, window.innerWidth, JOYSTICK_MIN_TOP_Y)) {
+      return;
+    }
 
     joyPointerId.current = e.pointerId;
     try {
@@ -196,11 +223,17 @@ export function BattleHud({
     }
 
     const rect = zone.getBoundingClientRect();
-    const startX = e.clientX - rect.left;
-    const startY = e.clientY - rect.top;
+    const clamped = clampJoystickOrigin(
+      e.clientX,
+      e.clientY,
+      window.innerWidth,
+      window.innerHeight,
+      JOYSTICK_MIN_TOP_Y,
+      Math.max(24, edgePad + 12)
+    );
 
-    joyOriginClient.current = { x: e.clientX, y: e.clientY };
-    setJoyActiveAnchor({ left: startX, top: startY });
+    joyOriginClient.current = clamped;
+    setJoyActiveAnchor({ left: clamped.x - rect.left, top: clamped.y - rect.top });
     updateJoystick(e.clientX, e.clientY);
   };
 
@@ -230,6 +263,10 @@ export function BattleHud({
     action();
   };
 
+  const stopBubble = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const mpPct = Math.max(0, Math.min(100, (hud.mp / Math.max(1, hud.maxMp)) * 100));
   const nextExp = expForNextLevel(profile.level);
@@ -243,7 +280,7 @@ export function BattleHud({
     ? Math.max(0, Math.min(100, (hud.bossInfo.stunGauge / Math.max(1, hud.bossInfo.maxStunGauge)) * 100))
     : 0;
 
-  const comboCircumference = 2 * Math.PI * 33;
+  const comboCircumference = 2 * Math.PI * comboRadius;
   const comboDashOffset = comboCircumference * (1 - hud.comboStep / 3);
 
   return (
@@ -509,8 +546,8 @@ export function BattleHud({
           )}
 
           {/* Location & Wave Status Bar */}
-          <div className="df-glass rounded-sm px-3.5 py-1 text-center">
-            <div className="font-display text-[11px] font-bold tracking-wider text-[#e5c98b] uppercase">
+          <div className="df-glass rounded-sm px-2.5 lg:px-3.5 py-1 text-center">
+            <div className="font-display text-[10px] lg:text-[11px] font-bold tracking-wider text-[#e5c98b] uppercase whitespace-nowrap">
               {mapDef.name} · {difficulty} <span className="text-stone-500">|</span>{' '}
               <span className="text-stone-100">{hud.waveText}</span>
               <span className="text-stone-400 font-sans font-medium"> · Musuh: {hud.monstersAlive}</span>
@@ -548,7 +585,12 @@ export function BattleHud({
         </div>
 
         {/* Top-Right: Resources, Static Cloud Sync, Controls + Circular Minimap Radar */}
-        <div className="pointer-events-auto flex items-start gap-2 shrink-0 justify-self-end">
+        <div
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={stopBubble}
+          className="pointer-events-auto flex items-start gap-2 shrink-0 justify-self-end touch-none"
+        >
           <div className="flex flex-col items-end gap-1.5">
             <div className="hidden lg:flex items-center gap-2.5 df-glass rounded-sm px-3 py-1.5 text-xs font-mono-num">
               <span className="flex items-center gap-1 text-amber-300 font-bold">
@@ -582,8 +624,11 @@ export function BattleHud({
               <button
                 type="button"
                 onPointerDown={(e) => fireAction(e, onLockPointer)}
-                className="hidden lg:flex df-glass h-8 items-center gap-1 rounded-sm px-2.5 text-[11px] font-semibold text-stone-200 hover:border-[#e5c98b]"
+                onMouseDown={stopBubble}
+                onClick={stopBubble}
+                className="flex df-glass h-8 items-center gap-1 rounded-sm px-2.5 text-[11px] font-semibold text-stone-200 hover:border-[#e5c98b] touch-none whitespace-nowrap"
                 title="Kunci Kursor untuk Kamera Bebas (ESC untuk melepas)"
+                aria-label="Lock Kamera"
               >
                 Lock Kamera
               </button>
@@ -591,7 +636,9 @@ export function BattleHud({
               <button
                 type="button"
                 onPointerDown={(e) => fireAction(e, onOpenSettings)}
-                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:text-[#e5c98b]"
+                onMouseDown={stopBubble}
+                onClick={stopBubble}
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:text-[#e5c98b] touch-none"
                 aria-label="Pengaturan"
               >
                 <Settings className="h-4 w-4" />
@@ -600,7 +647,9 @@ export function BattleHud({
               <button
                 type="button"
                 onPointerDown={(e) => fireAction(e, onToggleFullscreen)}
-                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:text-[#e5c98b]"
+                onMouseDown={stopBubble}
+                onClick={stopBubble}
+                className="df-glass flex h-8 w-8 items-center justify-center rounded-sm text-stone-200 hover:text-[#e5c98b] touch-none"
                 aria-label="Layar Penuh"
               >
                 {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
@@ -609,7 +658,9 @@ export function BattleHud({
               <button
                 type="button"
                 onPointerDown={(e) => fireAction(e, onExitToLobby)}
-                className="flex h-8 items-center gap-1 rounded-sm border border-rose-500/50 bg-rose-950/75 px-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/80"
+                onMouseDown={stopBubble}
+                onClick={stopBubble}
+                className="flex h-8 items-center gap-1 rounded-sm border border-rose-500/50 bg-rose-950/75 px-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/80 touch-none whitespace-nowrap"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 Lobi
@@ -640,11 +691,16 @@ export function BattleHud({
       )}
 
       {!hud.isDowned && hud.nearbyDownedUser && (
-        <div className="pointer-events-auto self-center z-30">
+        <div
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={stopBubble}
+          className="pointer-events-auto self-center z-30 touch-none"
+        >
           <button
             type="button"
             onPointerDown={(e) => fireAction(e, onRevive)}
-            className="flex items-center gap-2 rounded-sm border border-emerald-400 bg-emerald-700/90 px-5 py-2.5 text-sm font-bold text-white shadow-lg hover:bg-emerald-600"
+            className="flex items-center gap-2 rounded-sm border border-emerald-400 bg-emerald-700/90 px-5 py-2.5 text-sm font-bold text-white shadow-lg hover:bg-emerald-600 touch-none"
           >
             <Heart className="h-4 w-4" />
             Revive {hud.nearbyDownedUser} (F)
@@ -652,36 +708,55 @@ export function BattleHud({
         </div>
       )}
 
-      {/* Left 45% Full-Height Dynamic Floating Joystick Zone */}
+      {/* Left 45% Below-HUD Dynamic Floating Joystick Zone */}
       <div
         ref={joyZoneRef}
         onPointerDown={handleJoyDown}
         onPointerMove={handleJoyMove}
         onPointerUp={handleJoyUp}
         onPointerCancel={handleJoyUp}
-        className="pointer-events-auto fixed left-0 top-28 bottom-14 w-[45vw] touch-none select-none z-10"
+        style={{ top: JOYSTICK_MIN_TOP_Y }}
+        className="pointer-events-auto fixed left-0 bottom-0 w-[45vw] touch-none select-none z-10"
       >
-        {/* Dynamic Floating Outer Ring (white-gold rim spawns at touch startX, startY) */}
+        {/* Dynamic Floating Outer Ring (white-gold rim spawns at clamped touch startX, startY) */}
         <div
+          data-testid="battle-joystick-ring"
           style={
             joyActiveAnchor
-              ? { left: joyActiveAnchor.left, top: joyActiveAnchor.top, transform: 'translate(-50%, -50%)' }
-              : { left: 72, bottom: 32 }
+              ? {
+                  left: joyActiveAnchor.left,
+                  top: joyActiveAnchor.top,
+                  transform: 'translate(-50%, -50%)',
+                  width: joySize,
+                  height: joySize,
+                  opacity: btnOpacity,
+                }
+              : {
+                  left: Math.max(24, edgePad + 46),
+                  bottom: Math.max(58, edgePad + 44),
+                  width: joySize,
+                  height: joySize,
+                  opacity: Math.min(0.42, btnOpacity * 0.42),
+                }
           }
-          className={`pointer-events-none absolute flex h-32 w-32 items-center justify-center rounded-full border-2 transition-opacity duration-150 ${
+          className={`pointer-events-none absolute flex items-center justify-center rounded-full border-2 transition-opacity duration-150 ${
             joyActiveAnchor
-              ? 'border-[#f4e4bc]/85 bg-[#0b0e17]/70 opacity-100 shadow-[0_0_26px_rgba(200,169,110,0.3)]'
-              : 'border-[#C8A96E]/30 bg-[#0b0e17]/20 opacity-30'
+              ? 'border-[#f4e4bc]/90 bg-[#0b0e17]/70 shadow-[0_0_26px_rgba(200,169,110,0.3)]'
+              : 'border-[#C8A96E]/35 bg-[#0b0e17]/20'
           }`}
         >
           <div
-            style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
-            className="h-12 w-12 rounded-full border border-[#fef3c7]/90 bg-gradient-to-br from-[#e5c98b]/75 to-[#8a6a32]/85 shadow-lg"
+            style={{
+              width: joyKnobSize,
+              height: joyKnobSize,
+              transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)`,
+            }}
+            className="rounded-full border border-[#fef3c7]/90 bg-gradient-to-br from-[#e5c98b]/75 to-[#8a6a32]/85 shadow-lg"
           />
         </div>
       </div>
 
-      {/* Bottom Controls: Quick Chat (Left) + Desktop Hint + Curved Action Cluster (Right) */}
+      {/* Bottom Controls: Quick Chat (Left) + Desktop Hint + Enlarged Ergonomic Action Cluster (Right) */}
       <div className="flex items-end justify-between gap-4 z-20">
         <QuickChatWidget messages={quickChatMessages} onSendMessage={onSendQuickChat} />
 
@@ -690,29 +765,47 @@ export function BattleHud({
           WASD / Analog Kiri Gerak · Geser Kanan Kamera · Space Dash · Q/E/R Skill · J/Klik Serang · Tab Lock · 1 Potion
         </div>
 
-        {/* Right Ergonomic Curved Action Cluster */}
-        <div className="pointer-events-auto relative flex items-end gap-2.5 touch-none pb-1 pr-1">
+        {/* Right Ergonomic Curved Action Cluster (scaled by buttonScale, buttonOpacity, edgePadding) */}
+        <div
+          onPointerDown={stopBubble}
+          onMouseDown={stopBubble}
+          onClick={stopBubble}
+          style={{
+            opacity: btnOpacity,
+            paddingRight: Math.max(0, edgePad - 8),
+            paddingBottom: Math.max(0, edgePad - 8),
+          }}
+          className="pointer-events-auto relative flex items-end gap-3 touch-none"
+        >
           {/* Lock-On & Health Potion (outer-left arc) */}
-          <div className="flex flex-col items-center gap-2 pb-1">
+          <div className="flex flex-col items-center gap-2.5 pb-1">
             <button
               type="button"
               onPointerDown={(e) => fireAction(e, onToggleLock)}
-              className={`flex h-10 w-10 items-center justify-center rounded-full border transition ${
+              onMouseDown={stopBubble}
+              onClick={stopBubble}
+              style={{ width: utilitySize, height: utilitySize }}
+              className={`flex items-center justify-center rounded-full border transition touch-none ${
                 hud.lockedTarget
                   ? 'border-rose-400 bg-rose-700/90 text-white shadow-[0_0_16px_rgba(239,68,68,0.6)]'
                   : 'df-glass text-stone-200 hover:border-[#e5c98b]'
               }`}
               title="Lock-On Target (Tab)"
+              aria-label="Lock-On Target"
             >
-              <Crosshair className="h-4 w-4" />
+              <Crosshair style={{ width: Math.round(utilitySize * 0.42), height: Math.round(utilitySize * 0.42) }} />
             </button>
             <button
               type="button"
               onPointerDown={(e) => fireAction(e, onPotion, false)}
-              className="df-glass relative flex h-12 w-12 flex-col items-center justify-center rounded-full border-rose-500/60 bg-rose-950/75 text-rose-100 hover:border-rose-400"
+              onMouseDown={stopBubble}
+              onClick={stopBubble}
+              style={{ width: utilitySize, height: utilitySize }}
+              className="df-glass relative flex flex-col items-center justify-center rounded-full border-rose-500/60 bg-rose-950/75 text-rose-100 hover:border-rose-400 touch-none"
               title="Health Potion (Tombol 1)"
+              aria-label="Health Potion"
             >
-              <PotionVialEmblem className="h-5 w-5" />
+              <PotionVialEmblem style={{ width: Math.round(utilitySize * 0.44), height: Math.round(utilitySize * 0.44) }} />
               <span className="absolute -bottom-1 right-0 rounded-sm border border-[#C8A96E]/70 bg-[#0b0d14] px-1 font-mono-num text-[9px] font-bold text-amber-200">
                 {profile.meta.healthPotions}
               </span>
@@ -720,7 +813,7 @@ export function BattleHud({
           </div>
 
           {/* 3 Class Skills in Curved Thumb Arc with Skill Name Labels + Conic Sweep + Ready Pulse */}
-          <div className="flex items-end gap-2 pb-2">
+          <div className="flex items-end gap-2.5 pb-2">
             {cls.skills.map((sk, idx) => {
               const cd = hud.skillCooldowns[sk.key];
               const pct = Math.max(0, Math.min(1, cd / Math.max(0.1, sk.cooldown)));
@@ -736,13 +829,21 @@ export function BattleHud({
                       if (disabled) return;
                       fireAction(e, () => onSkill(sk.key), false);
                     }}
-                    className={`df-glass relative flex h-13 w-13 flex-col items-center justify-center overflow-hidden rounded-full text-stone-100 hover:border-[#f2d492] disabled:opacity-65 transition ${
+                    onMouseDown={stopBubble}
+                    onClick={stopBubble}
+                    style={{ width: skillSize, height: skillSize }}
+                    className={`df-glass relative flex flex-col items-center justify-center overflow-hidden rounded-full text-stone-100 hover:border-[#f2d492] disabled:opacity-65 transition touch-none ${
                       isFlashingReady ? 'animate-skill-ready border-amber-300' : ''
                     }`}
                     title={`${sk.name} (${sk.mpCost} MP)`}
+                    aria-label={`Skill ${sk.key}: ${sk.name}`}
                   >
-                    <SkillEmblem slot={sk.key} element={sk.element} className="h-5 w-5" />
-                    <span className="font-mono-num text-[9px] font-bold text-[#e5c98b]">{sk.key}</span>
+                    <SkillEmblem
+                      slot={sk.key}
+                      element={sk.element}
+                      style={{ width: Math.round(skillSize * 0.38), height: Math.round(skillSize * 0.38) }}
+                    />
+                    <span className="font-mono-num text-[10px] font-bold text-[#e5c98b]">{sk.key}</span>
                     {cd > 0 && (
                       <span
                         style={{
@@ -754,7 +855,7 @@ export function BattleHud({
                       </span>
                     )}
                   </button>
-                  <span className="max-w-[82px] truncate rounded-sm bg-[#090b12]/80 px-1 text-center text-[9px] font-semibold text-stone-200">
+                  <span className="max-w-[88px] truncate rounded-sm bg-[#090b12]/80 px-1 text-center text-[9px] font-semibold text-stone-200 leading-tight">
                     {isFlashingReady ? 'Ready!' : sk.name}
                   </span>
                 </div>
@@ -763,7 +864,7 @@ export function BattleHud({
           </div>
 
           {/* Dash / Dodge Roll & Primary SERANG + 3x Combo Progress Ring */}
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex flex-col items-center gap-2.5">
             {(() => {
               const dashCd = hud.skillCooldowns.dash;
               const dashPct = Math.max(0, Math.min(1, dashCd / DASH_COOLDOWN));
@@ -775,18 +876,22 @@ export function BattleHud({
                     if (dashCd > 0) return;
                     fireAction(e, onDash, false);
                   }}
-                  className={`df-glass relative flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border-sky-400/65 bg-sky-950/75 text-sky-100 hover:border-sky-300 disabled:opacity-65 transition ${
+                  onMouseDown={stopBubble}
+                  onClick={stopBubble}
+                  style={{ width: dashSize, height: dashSize }}
+                  className={`df-glass relative flex items-center justify-center overflow-hidden rounded-full border-sky-400/65 bg-sky-950/75 text-sky-100 hover:border-sky-300 disabled:opacity-65 transition touch-none ${
                     readyFlash.dash ? 'animate-skill-ready border-sky-300' : ''
                   }`}
                   title="Dash / Dodge Roll (Space)"
+                  aria-label="Dash"
                 >
-                  <DashRollEmblem className="h-5 w-5" />
+                  <DashRollEmblem style={{ width: Math.round(dashSize * 0.42), height: Math.round(dashSize * 0.42) }} />
                   {dashCd > 0 && (
                     <span
                       style={{
                         background: `conic-gradient(from 0deg, rgba(6, 9, 16, 0.88) ${dashPct * 360}deg, rgba(6, 9, 16, 0.16) ${dashPct * 360}deg)`,
                       }}
-                      className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[10px] font-extrabold text-sky-200"
+                      className="absolute inset-0 flex items-center justify-center rounded-full font-mono-num text-[11px] font-extrabold text-sky-200"
                     >
                       {dashCd.toFixed(1)}s
                     </span>
@@ -795,30 +900,31 @@ export function BattleHud({
               );
             })()}
 
-            <div className="relative flex items-center justify-center">
+            <div className="relative flex items-center justify-center" style={{ width: attackSize, height: attackSize }}>
               {/* 3x COMBO circular SVG progress ring wrapping SERANG */}
               <svg
-                width="76"
-                height="76"
-                viewBox="0 0 76 76"
-                className="pointer-events-none absolute -inset-1 -rotate-90"
+                width={comboSvgSize}
+                height={comboSvgSize}
+                viewBox={`0 0 ${comboSvgSize} ${comboSvgSize}`}
+                className="pointer-events-none absolute -rotate-90"
+                style={{ left: -5, top: -5 }}
                 aria-hidden="true"
               >
                 <circle
-                  cx="38"
-                  cy="38"
-                  r="33"
+                  cx={comboSvgSize / 2}
+                  cy={comboSvgSize / 2}
+                  r={comboRadius}
                   fill="none"
                   stroke="rgba(200, 169, 110, 0.25)"
-                  strokeWidth="3"
+                  strokeWidth="3.5"
                 />
                 <circle
-                  cx="38"
-                  cy="38"
-                  r="33"
+                  cx={comboSvgSize / 2}
+                  cy={comboSvgSize / 2}
+                  r={comboRadius}
                   fill="none"
                   stroke={ELEMENT_META[hud.activeWeaponElement].cssHex}
-                  strokeWidth="3.5"
+                  strokeWidth="4"
                   strokeDasharray={comboCircumference}
                   strokeDashoffset={comboDashOffset}
                   strokeLinecap="round"
@@ -828,14 +934,21 @@ export function BattleHud({
               <button
                 type="button"
                 onPointerDown={(e) => fireAction(e, onAttack, false)}
-                style={{ borderColor: ELEMENT_META[hud.activeWeaponElement].cssHex }}
-                className="relative flex h-[68px] w-[68px] flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] text-stone-950 shadow-[0_0_24px_rgba(200,169,110,0.45)] active:scale-95"
+                onMouseDown={stopBubble}
+                onClick={stopBubble}
+                style={{
+                  width: attackSize,
+                  height: attackSize,
+                  borderColor: ELEMENT_META[hud.activeWeaponElement].cssHex,
+                }}
+                aria-label="SERANG"
+                className="relative flex flex-col items-center justify-center rounded-full border-2 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] text-stone-950 shadow-[0_0_24px_rgba(200,169,110,0.45)] active:scale-95 touch-none"
               >
-                <SwordEmblem className="h-6 w-6" />
-                <span className="font-display text-[10px] font-extrabold tracking-wider leading-none">
+                <SwordEmblem style={{ width: Math.round(attackSize * 0.34), height: Math.round(attackSize * 0.34) }} />
+                <span className="font-display text-[11px] font-extrabold tracking-wider leading-none">
                   SERANG
                 </span>
-                <span className="font-mono-num text-[8px] font-black text-stone-950/90 mt-0.5">
+                <span className="font-mono-num text-[9px] font-black text-stone-950/90 mt-0.5">
                   3x COMBO {hud.comboStep}/3
                 </span>
               </button>
