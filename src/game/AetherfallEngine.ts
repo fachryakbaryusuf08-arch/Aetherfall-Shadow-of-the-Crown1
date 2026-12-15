@@ -11,12 +11,17 @@ import {
   MAP_DEFINITIONS,
   computePlayerCombatStats,
 } from '../data/gameData';
-import { soundEngine } from '../audio/soundEngine';
+import { soundEngine, type FootstepSurface } from '../audio/soundEngine';
 import {
   advanceComboStep,
   applyStunGaugeHit,
   calculateElementalHit,
+  computeRankedStageParams,
+  computeSoftAutoTargetYaw,
+  computeUltimateChargeGain,
+  normalizeAngleDelta,
   shouldTriggerPhase2Enrage,
+  type RankedStageParams,
 } from './combatMath';
 import { buildBattleMapEnvironment, buildLobbyEnvironment, type AnimatedEnvHandle } from './maps';
 import {
@@ -35,6 +40,7 @@ import type {
   DropItemRuntime,
   ElementType,
   FloatingDamageText,
+  GameModeType,
   GameSettings,
   MonsterRuntime,
   PlayerProfile,
@@ -80,8 +86,16 @@ export interface EngineHudSnapshot {
   shieldRemaining: number;
   buffRemaining: number;
   comboStep: 1 | 2 | 3;
+  ultimateCharge: number;
+  cinematicActive: boolean;
+  gameMode: GameModeType;
+  rankedStage: number;
   nearTrainingDummy: boolean;
   activeWeaponElement: ElementType;
+  lobbyAnchors: {
+    blacksmith: { x: number; y: number; visible: boolean };
+    gacha: { x: number; y: number; visible: boolean };
+  };
   trainingDps: {
     dps: number;
     totalDamage: number;
@@ -115,8 +129,9 @@ export interface EngineCallbacks {
   onBroadcastMonsterDamage: (monsterId: string, damage: number, isCrit: boolean) => void;
   onBroadcastDrops: (drops: DropItemRuntime[]) => void;
   onBroadcastTeamEffect: (kind: 'heal' | 'shield' | 'buff' | 'revive', amount?: number, targetUser?: string) => void;
-  onMapVictory: (mapId: number, difficulty: Difficulty) => void;
-  onAllPlayersDowned: () => void;
+  onMapVictory: (mapId: number, difficulty: Difficulty, isRanked?: boolean, rankedStageCleared?: number) => void;
+  onAllPlayersDowned: (isRanked?: boolean, rankedStageCleared?: number) => void;
+  onRankedStageClear?: (stageCleared: number) => void;
 }
 
 interface VfxMesh {
@@ -175,12 +190,15 @@ export class AetherfallEngine {
   private runicTelegraphTex: THREE.CanvasTexture;
 
   private mode: 'lobby' | 'battle' = 'lobby';
+  private gameMode: GameModeType = 'normal';
+  private rankedStage = 1;
   private mapId = 1;
   private difficulty: Difficulty = 'Normal';
   private isHost = true;
 
   private envHandle: AnimatedEnvHandle | null = null;
   private playerRig: HeroRig | null = null;
+  private lobbyCompanionRigs: HeroRig[] = [];
   private remoteRigs = new Map<
     string,
     {
@@ -236,6 +254,8 @@ export class AetherfallEngine {
   private comboResetTimer = 0;
   private cameraShakeTimer = 0;
   private cameraShakeIntensity = 0;
+  private ultimateCharge = 0;
+  private cinematicTimer = 0;
 
   private skillCooldowns = { Q: 0, E: 0, R: 0, dash: 0 };
   private shieldTimer = 0;
@@ -252,10 +272,11 @@ export class AetherfallEngine {
   private dummyLastHitMs = 0;
   private dummyRecentHits: { timeMs: number; dmg: number }[] = [];
 
-  // Camera orbit angles (Over-the-shoulder)
+  // Camera orbit angles (Over-the-shoulder + smooth chase)
   private camYaw = 0;
   private camPitch = 0.28;
   private camPointerId: number | null = null;
+  private camUserDragPauseTimer = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -437,10 +458,51 @@ export class AetherfallEngine {
     this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
     this.playerRig.root.rotation.y = this.playerRotY;
     this.scene.add(this.playerRig.root);
+    if (this.mode === 'lobby') {
+      this.rebuildLobbyCompanions();
+    }
+  }
+
+  private clearLobbyCompanions() {
+    for (const rig of this.lobbyCompanionRigs) {
+      this.scene.remove(rig.root);
+    }
+    this.lobbyCompanionRigs = [];
+  }
+
+  private rebuildLobbyCompanions() {
+    this.clearLobbyCompanions();
+    if (this.mode !== 'lobby') return;
+    const occupiedClasses = new Set<ClassType>([this.profile.active_class]);
+    for (const r of this.remoteRigs.values()) {
+      occupiedClasses.add(r.classType);
+    }
+    const allClasses: ClassType[] = ['Paladin', 'Shadowblade', 'Arcanist', 'Cleric'];
+    const fillClasses = allClasses.filter((c) => !occupiedClasses.has(c));
+    const slots: Array<{ x: number; z: number; rotY: number }> = [
+      { x: 0.75, z: 2.35, rotY: -0.05 },
+      { x: 2.45, z: 2.45, rotY: -0.1 },
+      { x: -2.4, z: 2.45, rotY: 0.14 },
+    ];
+    const needed = Math.max(0, 3 - this.remoteRigs.size);
+    for (let i = 0; i < needed && i < fillClasses.length; i++) {
+      const cls = fillClasses[i];
+      const slot = slots[i];
+      const rig = createHeroCharacterRig(cls, 'Epic', this.shadowTex, false);
+      rig.root.position.set(slot.x, 0, slot.z);
+      rig.root.rotation.y = slot.rotY;
+      this.scene.add(rig.root);
+      this.lobbyCompanionRigs.push(rig);
+    }
   }
 
   public enterLobby() {
     this.mode = 'lobby';
+    this.gameMode = 'normal';
+    this.rankedStage = 1;
+    this.cinematicTimer = 0;
+    this.ultimateCharge = 0;
+    soundEngine.setBossOrchestra(false, false);
     this.clearBattleEntities();
     if (this.envHandle) this.envHandle.dispose();
     this.envHandle = buildLobbyEnvironment(
@@ -461,15 +523,17 @@ export class AetherfallEngine {
     this.lockedMonsterId = null;
     this.lockReticle.visible = false;
     this.skillCooldowns = { Q: 0, E: 0, R: 0, dash: 0 };
-    this.playerX = 0;
-    this.playerZ = 3.2;
-    this.playerRotY = Math.PI * 0.92;
-    this.camYaw = 0.24;
-    this.camPitch = 0.34;
+    // Center-left hero pose facing camera with squadmates beside, Forge on left (-11) and Gacha Altar on right (+11)
+    this.playerX = -0.85;
+    this.playerZ = 2.6;
+    this.playerRotY = 0.08;
+    this.camYaw = 0.0;
+    this.camPitch = 0.22;
     if (this.playerRig) {
       this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
       this.playerRig.root.rotation.y = this.playerRotY;
     }
+    this.rebuildLobbyCompanions();
     this.snapCameraToHero();
 
     // Spawn 2 Armored Training Dummies in Lobby Courtyard (Normal & Boss-tier)
@@ -549,6 +613,8 @@ export class AetherfallEngine {
     initialWave = 1
   ) {
     this.mode = 'battle';
+    this.gameMode = 'normal';
+    this.rankedStage = 1;
     this.mapId = mapId;
     this.difficulty = difficulty;
     this.isHost = isHost;
@@ -559,7 +625,12 @@ export class AetherfallEngine {
     this.lockedMonsterId = null;
     this.lockReticle.visible = false;
     this.nearTrainingDummy = false;
+    this.cinematicTimer = 0;
+    const ultPreview =
+      typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ult') === '1';
+    this.ultimateCharge = ultPreview ? 100 : 0;
 
+    this.clearLobbyCompanions();
     this.clearBattleEntities();
     if (this.envHandle) this.envHandle.dispose();
     this.envHandle = buildBattleMapEnvironment(
@@ -584,7 +655,6 @@ export class AetherfallEngine {
     this.comboResetTimer = 0;
     this.skillCooldowns = { Q: 0, E: 0, R: 0, dash: 0 };
 
-    // Spawn near Southern Gate of the expanded 52m Arena (or inner sanctum when previewing Boss wave 5)
     this.playerX = 0;
     this.playerZ = this.wave === 5 ? -4 : 32;
     this.playerRotY = Math.PI;
@@ -601,6 +671,217 @@ export class AetherfallEngine {
     }
 
     soundEngine.startBgm(mapId >= 4 ? 'dark' : 'high');
+  }
+
+  public startRankedMode(
+    difficulty: Difficulty,
+    isHost: boolean,
+    squadCount: number,
+    initialStage = 1
+  ) {
+    this.mode = 'battle';
+    this.gameMode = 'ranked';
+    this.difficulty = difficulty;
+    this.isHost = isHost;
+    this.squadCount = Math.max(1, squadCount);
+    this.rankedStage = Math.max(1, Math.min(10, initialStage));
+    this.wave = 1;
+    this.victorySent = false;
+    this.defeatSent = false;
+    this.lockedMonsterId = null;
+    this.lockReticle.visible = false;
+    this.nearTrainingDummy = false;
+    this.cinematicTimer = 0;
+    const ultPreview =
+      typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ult') === '1';
+    this.ultimateCharge = ultPreview ? 100 : 0;
+
+    this.clearLobbyCompanions();
+    this.loadRankedStage(this.rankedStage, true);
+  }
+
+  private loadRankedStage(stageNum: number, resetVitals: boolean) {
+    const params = computeRankedStageParams(stageNum);
+    this.rankedStage = params.stage;
+    const mapChanged = this.mapId !== params.mapId || !this.envHandle || resetVitals;
+    this.mapId = params.mapId;
+
+    this.clearBattleEntities();
+    if (mapChanged) {
+      if (this.envHandle) this.envHandle.dispose();
+      this.envHandle = buildBattleMapEnvironment(
+        this.scene,
+        params.mapId,
+        this.renderer.capabilities.getMaxAnisotropy(),
+        this.settings.shadowsAndFog,
+        this.isSoftwareGl
+      );
+    }
+
+    const stats = computePlayerCombatStats(this.profile);
+    this.maxHp = stats.maxHp;
+    this.maxMp = stats.maxMp;
+    if (resetVitals) {
+      this.hp = stats.maxHp;
+      this.mp = stats.maxMp;
+      this.shieldTimer = 0;
+      this.buffTimer = 0;
+      this.skillCooldowns = { Q: 0, E: 0, R: 0, dash: 0 };
+    } else {
+      const stageHeal = Math.round(this.maxHp * 0.25);
+      this.hp = Math.min(this.maxHp, this.hp + stageHeal);
+      this.mp = Math.min(this.maxMp, this.mp + Math.round(this.maxMp * 0.35));
+    }
+
+    this.isDowned = false;
+    this.downedTimer = 0;
+    this.upperAction = 'none';
+    this.comboStep = 1;
+    this.comboResetTimer = 0;
+    this.lockedMonsterId = null;
+    this.lockReticle.visible = false;
+
+    this.playerX = 0;
+    this.playerZ = params.isFinalBossStage ? -4 : 26;
+    this.playerRotY = Math.PI;
+    this.camYaw = 0;
+    this.camPitch = 0.3;
+    if (this.playerRig) {
+      this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
+      this.playerRig.root.rotation.y = this.playerRotY;
+    }
+    this.snapCameraToHero();
+
+    if (this.isHost) {
+      this.spawnRankedStageEntities(params);
+    }
+
+    this.spawnFloatingText(
+      params.isFinalBossStage
+        ? 'STAGE 10 · FINAL BOSS!'
+        : params.isMiniBossStage
+        ? 'STAGE 5 · MINI-BOSS!'
+        : `RANKED STAGE ${params.stage} / 10`,
+      new THREE.Vector3(this.playerX, 2.8, this.playerZ),
+      'crit'
+    );
+    soundEngine.startBgm(params.mapId >= 4 ? 'dark' : 'high');
+  }
+
+  private spawnRankedStageEntities(params: RankedStageParams) {
+    const mapDef = MAP_DEFINITIONS.find((m) => m.id === params.mapId) || MAP_DEFINITIONS[0];
+    const diff = DIFFICULTY_MULTIPLIERS[this.difficulty];
+    const playerScale = 1 + (this.squadCount - 1) * 0.65;
+    const spawned: MonsterRuntime[] = [];
+
+    const makeRankedMob = (
+      id: string,
+      tmpl: { kind: string; name: string; hp: number; atk: number; speed: number; radius: number; isDark?: boolean; isRanged?: boolean },
+      x: number,
+      z: number,
+      isMiniBoss = false,
+      flankSlot = 0
+    ): MonsterRuntime => ({
+      id,
+      name: tmpl.name,
+      kind: tmpl.kind,
+      isBoss: false,
+      isMiniBoss,
+      isDark: Boolean(tmpl.isDark),
+      isRanged: Boolean(tmpl.isRanged && !isMiniBoss),
+      flankSlot,
+      weaknessElement: mapDef.weaknessElement,
+      x,
+      z,
+      rotY: 0,
+      hp: Math.round(tmpl.hp * params.hpMult * diff.hp * playerScale),
+      maxHp: Math.round(tmpl.hp * params.hpMult * diff.hp * playerScale),
+      atk: Math.round(tmpl.atk * params.atkMult * diff.atk * (1 + (this.squadCount - 1) * 0.15)),
+      speed: tmpl.speed,
+      radius: tmpl.radius,
+      attackRange: tmpl.isRanged && !isMiniBoss ? 10.2 : tmpl.radius + (isMiniBoss ? 2.15 : 1.55),
+      attackCooldown: 0.75 + Math.random() * 0.55,
+      attackAnimTimer: 0,
+      telegraphTimer: 0,
+      telegraphX: 0,
+      telegraphZ: 0,
+      telegraphRadius: isMiniBoss ? 4.4 : 0,
+      hitFlash: 0,
+      stunTimer: 0,
+      stunGauge: isMiniBoss ? 0 : undefined,
+      maxStunGauge: isMiniBoss ? 60 : undefined,
+      slowTimer: 0,
+      dead: false,
+    });
+
+    if (params.isFinalBossStage) {
+      const b = mapDef.boss;
+      spawned.push({
+        id: `ranked_boss_${Date.now()}`,
+        name: b.name,
+        kind: b.kind,
+        isBoss: true,
+        isDark: Boolean(b.isDark),
+        flankSlot: 0,
+        weaknessElement: mapDef.weaknessElement,
+        x: 0,
+        z: -22,
+        rotY: 0,
+        hp: Math.round(b.hp * params.hpMult * diff.hp * playerScale),
+        maxHp: Math.round(b.hp * params.hpMult * diff.hp * playerScale),
+        atk: Math.round(b.atk * params.atkMult * diff.atk * (1 + (this.squadCount - 1) * 0.18)),
+        speed: b.speed,
+        radius: b.radius,
+        attackRange: b.radius + 2.7,
+        attackCooldown: 1.1,
+        attackAnimTimer: 0,
+        attackPattern: 'slam',
+        comboHitsLeft: 0,
+        telegraphTimer: 0,
+        telegraphX: 0,
+        telegraphZ: 0,
+        telegraphRadius: 5.8,
+        enraged: false,
+        enrageChainCount: 0,
+        hitFlash: 0,
+        stunTimer: 0,
+        stunGauge: 0,
+        maxStunGauge: 100,
+        slowTimer: 0,
+        dead: false,
+      });
+      for (let i = 0; i < 2; i++) {
+        const tmpl = mapDef.monsters[i % mapDef.monsters.length];
+        spawned.push(makeRankedMob(`rm_boss_guard_${i}_${Date.now()}`, tmpl, i === 0 ? -9 : 9, -18, false, i + 1));
+      }
+    } else if (params.isMiniBossStage) {
+      const mb = mapDef.miniBoss;
+      spawned.push(makeRankedMob(`ranked_miniboss_${Date.now()}`, mb, 0, -9, true, 0));
+      for (let i = 0; i < 2; i++) {
+        const tmpl = mapDef.monsters[i % mapDef.monsters.length];
+        spawned.push(makeRankedMob(`rm_mb_guard_${i}_${Date.now()}`, tmpl, i === 0 ? -8 : 8, -5, false, i + 1));
+      }
+    } else {
+      for (let i = 0; i < params.enemyCount; i++) {
+        const tmpl = mapDef.monsters[i % mapDef.monsters.length];
+        const angle = (i / Math.max(1, params.enemyCount - 1)) * Math.PI * 1.1 - Math.PI * 0.55;
+        const spreadR = 11 + (i % 3) * 4;
+        spawned.push(
+          makeRankedMob(
+            `rm_s${params.stage}_${i}_${Date.now()}`,
+            tmpl,
+            Math.sin(angle) * spreadR,
+            4 - Math.cos(angle) * 6,
+            false,
+            i
+          )
+        );
+      }
+    }
+
+    this.monsters = spawned;
+    this.syncMonsterVisuals();
+    this.callbacks.onBroadcastMonsters(this.monsters);
   }
 
   private clearBattleEntities() {
@@ -805,6 +1086,9 @@ export class AetherfallEngine {
         this.remoteRigs.delete(uname);
       }
     }
+    if (this.mode === 'lobby') {
+      this.rebuildLobbyCompanions();
+    }
   }
 
   public applyRemoteMove(payload: {
@@ -951,7 +1235,7 @@ export class AetherfallEngine {
       this.spawnBeamVfx(this.playerX, this.playerZ, this.playerRotY, cls.attackRange, boltHex, step === 3 ? 0.28 : 0.18);
       this.spawnComboSlashTrail(this.playerX, this.playerZ, this.playerRotY, step, trailColor, 1.05);
     } else {
-      soundEngine.playSfx('slash');
+      soundEngine.playSfx('slash', { comboStep: step });
       this.spawnComboSlashTrail(this.playerX, this.playerZ, this.playerRotY, step, trailColor, step === 3 ? 1.38 : 1.12);
     }
 
@@ -965,6 +1249,10 @@ export class AetherfallEngine {
       false,
       step === 3
     );
+
+    if (hits > 0) {
+      this.ultimateCharge = Math.min(100, this.ultimateCharge + computeUltimateChargeGain(step === 3, false, hits));
+    }
 
     if (step === 3 && hits > 0) {
       const impactX = this.playerX + Math.sin(this.playerRotY) * 2.1;
@@ -997,20 +1285,22 @@ export class AetherfallEngine {
     const cz = this.playerZ + Math.cos(this.playerRotY) * 3.0;
     const elemHex = ELEMENT_META[skill.element].hex;
     const elemCss = ELEMENT_META[skill.element].cssHex;
+    let skillHits = 0;
 
     if (this.profile.active_class === 'Paladin') {
       if (key === 'Q') {
         this.shieldTimer = 6.0;
         this.spawnRingVfx(this.playerX, this.playerZ, 6.5, elemHex, 0.7);
         if (this.mode === 'battle') this.callbacks.onBroadcastTeamEffect('shield');
-        soundEngine.playSfx('heal');
+        soundEngine.playSfx('shieldBlock');
+        skillHits = 1;
       } else if (key === 'E') {
         this.spawnComboSlashTrail(this.playerX, this.playerZ, this.playerRotY, 1, elemCss, 1.85);
-        this.applyDamageInCone(4.8, Math.PI, 1.9, skill.element, 1.5, false, true);
-        soundEngine.playSfx('slash');
+        skillHits = this.applyDamageInCone(4.8, Math.PI, 1.9, skill.element, 1.5, false, true);
+        soundEngine.playSfx('slash', { comboStep: 2 });
       } else {
         this.spawnRingVfx(this.playerX, this.playerZ, 5.5, elemHex, 0.8);
-        this.applyDamageAoE(this.playerX, this.playerZ, 5.5, 2.5, skill.element, 0, true);
+        skillHits = this.applyDamageAoE(this.playerX, this.playerZ, 5.5, 2.5, skill.element, 0, true);
         const heal = Math.round(this.maxHp * 0.18);
         this.hp = Math.min(this.maxHp, this.hp + heal);
         this.spawnFloatingText(`+${heal} HP`, new THREE.Vector3(this.playerX, 2.2, this.playerZ), 'heal');
@@ -1023,16 +1313,16 @@ export class AetherfallEngine {
         this.dashDirX = Math.sin(this.playerRotY);
         this.dashDirZ = Math.cos(this.playerRotY);
         this.spawnComboSlashTrail(cx, cz, this.playerRotY, 1, elemCss, 1.65);
-        this.applyDamageInCone(5.0, Math.PI * 0.65, 2.1, skill.element, 0, true, true);
+        skillHits = this.applyDamageInCone(5.0, Math.PI * 0.65, 2.1, skill.element, 0, true, true);
         soundEngine.playSfx('dash');
       } else if (key === 'E') {
         this.spawnRingVfx(this.playerX, this.playerZ, 4.4, elemHex, 0.55);
         this.spawnComboSlashTrail(this.playerX, this.playerZ, this.playerRotY, 2, elemCss, 1.75);
-        this.applyDamageAoE(this.playerX, this.playerZ, 4.5, 2.35, skill.element, 0, true);
-        soundEngine.playSfx('slash');
+        skillHits = this.applyDamageAoE(this.playerX, this.playerZ, 4.5, 2.35, skill.element, 0, true);
+        soundEngine.playSfx('slash', { comboStep: 2 });
       } else {
         this.spawnComboSlashTrail(cx, cz, this.playerRotY, 3, elemCss, 2.25);
-        this.applyDamageInCone(5.6, Math.PI, 3.2, skill.element, 0, true, true);
+        skillHits = this.applyDamageInCone(5.6, Math.PI, 3.2, skill.element, 0, true, true);
         this.cameraShakeTimer = 0.24;
         this.cameraShakeIntensity = 0.28;
         soundEngine.playSfx('explosion');
@@ -1042,15 +1332,15 @@ export class AetherfallEngine {
         const tx = this.getLockedOrForwardX(7);
         const tz = this.getLockedOrForwardZ(7);
         this.spawnMeteorVfx(tx, tz);
-        this.applyDamageAoE(tx, tz, 5.2, 2.65, skill.element, 0, true);
+        skillHits = this.applyDamageAoE(tx, tz, 5.2, 2.65, skill.element, 0, true);
         soundEngine.playSfx('explosion');
       } else if (key === 'E') {
         this.spawnBeamVfx(this.playerX, this.playerZ, this.playerRotY, 11.5, elemHex, 0.38);
-        this.applyDamageInCone(11.5, 0.55, 2.2, skill.element, 0, false, true);
+        skillHits = this.applyDamageInCone(11.5, 0.55, 2.2, skill.element, 0, false, true);
         soundEngine.playSfx('magic');
       } else {
         this.spawnRingVfx(this.playerX, this.playerZ, 7.5, elemHex, 0.85);
-        this.applyDamageAoE(this.playerX, this.playerZ, 7.5, 3.0, skill.element, 4.0, true);
+        skillHits = this.applyDamageAoE(this.playerX, this.playerZ, 7.5, 3.0, skill.element, 4.0, true);
         soundEngine.playSfx('explosion');
       }
     } else {
@@ -1061,19 +1351,80 @@ export class AetherfallEngine {
         this.spawnFloatingText(`+${healAmt} HP`, new THREE.Vector3(this.playerX, 2.2, this.playerZ), 'heal');
         if (this.mode === 'battle') this.callbacks.onBroadcastTeamEffect('heal', healAmt);
         soundEngine.playSfx('heal');
+        skillHits = 1;
       } else if (key === 'E') {
         this.buffTimer = 8.0;
         this.spawnRingVfx(this.playerX, this.playerZ, 6.5, elemHex, 0.7);
         if (this.mode === 'battle') this.callbacks.onBroadcastTeamEffect('buff');
         soundEngine.playSfx('magic');
+        skillHits = 1;
       } else {
         const tx = this.getLockedOrForwardX(6);
         const tz = this.getLockedOrForwardZ(6);
         this.spawnRingVfx(tx, tz, 4.5, elemHex, 0.75);
-        this.applyDamageAoE(tx, tz, 4.8, 2.4, skill.element, 0, true);
+        skillHits = this.applyDamageAoE(tx, tz, 4.8, 2.4, skill.element, 0, true);
         this.mp = Math.min(this.maxMp, this.mp + 45);
         soundEngine.playSfx('explosion');
       }
+    }
+
+    if (skillHits > 0) {
+      this.ultimateCharge = Math.min(100, this.ultimateCharge + computeUltimateChargeGain(false, true, skillHits));
+    }
+  }
+
+  public triggerUltimate() {
+    const canCombat = this.mode === 'battle' || (this.mode === 'lobby' && this.nearTrainingDummy);
+    if (!canCombat || this.isDowned || this.ultimateCharge < 100) return;
+
+    this.ultimateCharge = 0;
+    this.cinematicTimer = 0.68;
+    this.invulnTimer = Math.max(this.invulnTimer, 1.45);
+    this.attackAnimDuration = 0.64;
+    this.attackAnimTimer = 0.64;
+    this.upperAction = 'skill3';
+    this.cameraShakeTimer = 0.45;
+    this.cameraShakeIntensity = 0.48;
+    this.faceTargetIfLocked();
+    soundEngine.playSfx('ultimate');
+
+    const cls = this.profile.active_class;
+    const tx = this.getLockedOrForwardX(4.8);
+    const tz = this.getLockedOrForwardZ(4.8);
+
+    if (cls === 'Paladin') {
+      this.shieldTimer = Math.max(this.shieldTimer, 7.5);
+      const healAmt = Math.round(this.maxHp * 0.3);
+      this.hp = Math.min(this.maxHp, this.hp + healAmt);
+      this.spawnFloatingText(`HEAVEN'S JUDGMENT!`, new THREE.Vector3(this.playerX, 3.1, this.playerZ), 'crit');
+      this.spawnFloatingText(`+${healAmt} HP`, new THREE.Vector3(this.playerX, 2.3, this.playerZ), 'heal');
+      if (this.mode === 'battle') {
+        this.callbacks.onBroadcastTeamEffect('shield');
+        this.callbacks.onBroadcastTeamEffect('heal', healAmt);
+      }
+      this.spawnUltimateVfx('Paladin', tx, tz);
+      this.applyDamageAoE(tx, tz, 8.8, 4.8, 'Light', 1.8, true, true);
+    } else if (cls === 'Shadowblade') {
+      this.spawnFloatingText(`PHANTOM EXECUTION!`, new THREE.Vector3(this.playerX, 3.1, this.playerZ), 'crit');
+      this.spawnUltimateVfx('Shadowblade', tx, tz);
+      this.applyDamageAoE(tx, tz, 8.0, 5.2, 'Lightning', 0, true, true);
+    } else if (cls === 'Arcanist') {
+      this.spawnFloatingText(`ASTRAL CATACLYSM!`, new THREE.Vector3(this.playerX, 3.1, this.playerZ), 'crit');
+      this.spawnUltimateVfx('Arcanist', tx, tz);
+      this.applyDamageAoE(tx, tz, 9.6, 5.5, 'Fire', 3.0, true, true);
+    } else {
+      const healAmt = Math.round(this.maxHp * 0.55);
+      this.hp = Math.min(this.maxHp, this.hp + healAmt);
+      this.mp = Math.min(this.maxMp, this.mp + 85);
+      this.buffTimer = Math.max(this.buffTimer, 9.0);
+      this.spawnFloatingText(`DIVINE SANCTUARY!`, new THREE.Vector3(this.playerX, 3.1, this.playerZ), 'heal');
+      this.spawnFloatingText(`+${healAmt} HP`, new THREE.Vector3(this.playerX, 2.3, this.playerZ), 'heal');
+      if (this.mode === 'battle') {
+        this.callbacks.onBroadcastTeamEffect('heal', healAmt);
+        this.callbacks.onBroadcastTeamEffect('buff');
+      }
+      this.spawnUltimateVfx('Cleric', this.playerX, this.playerZ);
+      this.applyDamageAoE(this.playerX, this.playerZ, 8.8, 4.3, 'Light', 0, true, true);
     }
   }
 
@@ -1090,12 +1441,23 @@ export class AetherfallEngine {
   }
 
   private faceTargetIfLocked() {
-    if (this.settings.autoLockTarget && !this.lockedMonsterId) {
-      this.findClosestLockTarget();
-    }
     const target = this.monsters.find((m) => m.id === this.lockedMonsterId && !m.dead);
     if (target) {
       this.playerRotY = Math.atan2(target.x - this.playerX, target.z - this.playerZ);
+      return;
+    }
+    if (this.settings.autoLockTarget) {
+      const softYaw = computeSoftAutoTargetYaw(
+        this.playerX,
+        this.playerZ,
+        this.playerRotY,
+        this.monsters,
+        12.0,
+        Math.PI * 0.65
+      );
+      if (softYaw !== null) {
+        this.playerRotY = softYaw;
+      }
     }
   }
 
@@ -1219,14 +1581,15 @@ export class AetherfallEngine {
     multiplier: number,
     element: ElementType,
     slowSec = 0,
-    guaranteedProc = false
+    guaranteedProc = false,
+    forceCrit = false
   ): number {
     let hitCount = 0;
     for (const m of this.monsters) {
       if (m.dead) continue;
       const dist = Math.hypot(m.x - cx, m.z - cz);
       if (dist <= radius + m.radius) {
-        const res = this.computeElementalHit(m, multiplier, element, false);
+        const res = this.computeElementalHit(m, multiplier, element, forceCrit);
         if (slowSec > 0 && !m.isTrainingDummy) m.slowTimer = Math.max(m.slowTimer, slowSec);
         if ((m.isBoss || m.isMiniBoss) && !m.isTrainingDummy && m.maxStunGauge) {
           const stunGain = guaranteedProc ? 24 : 10;
@@ -1338,7 +1701,7 @@ export class AetherfallEngine {
         isWeakness,
         element
       );
-      soundEngine.playSfx('hit');
+      soundEngine.playSfx(isCrit ? 'critClang' : 'hit');
     }
 
     // Phase 2 Enrage trigger for Final Boss Malakor (<= 40% HP)
@@ -1556,6 +1919,85 @@ export class AetherfallEngine {
       this.vfxList.push({ mesh: m, life: 0.55, maxLife: 0.55, riseSpeed: -16 });
     }
     this.spawnRingVfx(tx, tz, 5.0, 0xf97316, 0.7);
+  }
+
+  private spawnDustPuff(x: number, z: number) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: this.mapId === 3 ? 0xe0f2fe : 0xa8a29e,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 6), mat);
+    puff.position.set(x + (Math.random() - 0.5) * 0.3, 0.14, z + (Math.random() - 0.5) * 0.3);
+    puff.scale.set(1.2, 0.6, 1.2);
+    this.scene.add(puff);
+    this.vfxList.push({ mesh: puff, life: 0.3, maxLife: 0.3, growSpeed: 1.4, riseSpeed: 0.45, fadeMat: mat });
+  }
+
+  private spawnUltimateVfx(cls: ClassType, tx: number, tz: number) {
+    if (cls === 'Paladin') {
+      this.spawnRingVfx(tx, tz, 9.2, 0xfde047, 0.95);
+      this.spawnRingVfx(tx, tz, 5.6, 0xfbbf24, 0.85);
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2;
+        const r = i === 0 ? 0 : 4.2;
+        const beam = new THREE.Mesh(
+          new THREE.ConeGeometry(0.45, 5.5, 6),
+          new THREE.MeshBasicMaterial({
+            color: 0xfde047,
+            transparent: true,
+            opacity: 0.9,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        beam.rotation.x = Math.PI;
+        beam.position.set(tx + Math.cos(a) * r, 8.5 + (i % 2) * 1.5, tz + Math.sin(a) * r);
+        this.scene.add(beam);
+        this.vfxList.push({ mesh: beam, life: 0.65, maxLife: 0.65, riseSpeed: -14 });
+      }
+    } else if (cls === 'Shadowblade') {
+      this.spawnRingVfx(tx, tz, 8.2, 0xa855f7, 0.78);
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2;
+        this.spawnComboSlashTrail(
+          tx + Math.cos(ang) * 1.6,
+          tz + Math.sin(ang) * 1.6,
+          ang,
+          ((i % 3) + 1) as 1 | 2 | 3,
+          i % 2 === 0 ? '#c084fc' : '#f43f5e',
+          2.35
+        );
+      }
+      this.spawnHitSparksVfx(tx, 1.8, tz, 0xc084fc, 16);
+    } else if (cls === 'Arcanist') {
+      this.spawnRingVfx(tx, tz, 10.2, 0xf97316, 1.0);
+      this.spawnRingVfx(tx, tz, 6.8, 0xa855f7, 0.9);
+      const meteor = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(1.75, 1),
+        new THREE.MeshBasicMaterial({ color: 0xf97316 })
+      );
+      meteor.position.set(tx, 11.5, tz);
+      this.scene.add(meteor);
+      this.vfxList.push({ mesh: meteor, life: 0.6, maxLife: 0.6, riseSpeed: -19 });
+      this.spawnHitSparksVfx(tx, 1.6, tz, 0xfbbf24, 18);
+    } else {
+      this.spawnRingVfx(tx, tz, 9.2, 0x34d399, 1.05);
+      this.spawnRingVfx(tx, tz, 6.2, 0xfde047, 0.95);
+      const domeMat = new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(5.5, 24, 14, 0, Math.PI * 2, 0, Math.PI / 2), domeMat);
+      dome.position.set(tx, 0.05, tz);
+      this.scene.add(dome);
+      this.vfxList.push({ mesh: dome, life: 0.95, maxLife: 0.95, growSpeed: 0.85, fadeMat: domeMat });
+    }
   }
 
   private spawnHitSparksVfx(x: number, y: number, z: number, colorHex: number, count = 6) {
@@ -1794,6 +2236,7 @@ export class AetherfallEngine {
         } else if (e.code === 'KeyQ') this.triggerSkill('Q');
         else if (e.code === 'KeyE') this.triggerSkill('E');
         else if (e.code === 'KeyR') this.triggerSkill('R');
+        else if (e.code === 'KeyC') this.triggerUltimate();
         else if (e.code === 'Digit1' && this.mode === 'battle') this.triggerUsePotion();
         else if (e.code === 'Tab') {
           e.preventDefault();
@@ -1809,27 +2252,24 @@ export class AetherfallEngine {
       this.keys[e.code] = false;
     };
 
-    // Multi-touch safe camera rotation: only tracks pointerId started on right 55% (or anywhere in Lobby)
+    // Free camera drag: allows mouse drag anywhere on canvas, and touch drag on right 55% (or anywhere in Lobby)
     const onPointerDown = (e: PointerEvent) => {
-      const rightThreshold = this.mode === 'battle' ? window.innerWidth * 0.45 : 0;
+      const isMouse = e.pointerType === 'mouse';
+      const rightThreshold = this.mode === 'battle' && !isMouse ? window.innerWidth * 0.45 : 0;
       if (this.camPointerId === null && e.clientX >= rightThreshold) {
         this.camPointerId = e.pointerId;
+        this.camUserDragPauseTimer = 1.8;
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
       }
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (document.pointerLockElement === dom) {
-        const sens = 0.0028 * this.settings.cameraSensitivity;
-        this.camYaw -= e.movementX * sens;
-        this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * sens, 0.06, 1.05);
-        return;
-      }
       if (this.camPointerId !== null && e.pointerId === this.camPointerId) {
         const dx = e.clientX - this.lastPointerX;
         const dy = e.clientY - this.lastPointerY;
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
+        this.camUserDragPauseTimer = 1.8;
         const sens = 0.0052 * this.settings.cameraSensitivity;
         this.camYaw -= dx * sens;
         this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, 0.06, 1.05);
@@ -1842,9 +2282,7 @@ export class AetherfallEngine {
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (e.button === 0 && this.mode === 'battle' && document.pointerLockElement === dom) {
-        this.triggerBasicAttack();
-      } else if (e.button === 2 && this.mode === 'battle') {
+      if (e.button === 2 && this.mode === 'battle') {
         this.toggleLockOn();
       }
     };
@@ -2015,9 +2453,24 @@ export class AetherfallEngine {
     this.camera.lookAt(_camLook);
   }
 
+  private getFootstepSurface(): FootstepSurface {
+    if (this.mode === 'battle' && this.monsters.some((m) => m.isBoss && !m.dead)) {
+      return 'boss';
+    }
+    if (this.mode === 'lobby') return 'stone';
+    if (this.mapId === 3) return 'ice';
+    if (this.mapId === 5 || this.mapId === 6) return 'water';
+    if (this.mapId === 1) return 'grass';
+    return 'stone';
+  }
+
   private updateSimulation(dt: number, elapsed: number) {
+    this.cinematicTimer = Math.max(0, this.cinematicTimer - dt);
+    this.camUserDragPauseTimer = Math.max(0, this.camUserDragPauseTimer - dt);
+    const simDt = this.cinematicTimer > 0.28 ? dt * 0.36 : dt;
+
     if (this.envHandle) {
-      this.envHandle.update(elapsed, dt);
+      this.envHandle.update(elapsed, simDt);
     }
 
     this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dt);
@@ -2039,14 +2492,14 @@ export class AetherfallEngine {
       return;
     }
 
-    this.skillCooldowns.Q = Math.max(0, this.skillCooldowns.Q - dt);
-    this.skillCooldowns.E = Math.max(0, this.skillCooldowns.E - dt);
-    this.skillCooldowns.R = Math.max(0, this.skillCooldowns.R - dt);
-    this.skillCooldowns.dash = Math.max(0, this.skillCooldowns.dash - dt);
+    this.skillCooldowns.Q = Math.max(0, this.skillCooldowns.Q - simDt);
+    this.skillCooldowns.E = Math.max(0, this.skillCooldowns.E - simDt);
+    this.skillCooldowns.R = Math.max(0, this.skillCooldowns.R - simDt);
+    this.skillCooldowns.dash = Math.max(0, this.skillCooldowns.dash - simDt);
     this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     this.staggerTimer = Math.max(0, this.staggerTimer - dt);
-    this.shieldTimer = Math.max(0, this.shieldTimer - dt);
-    this.buffTimer = Math.max(0, this.buffTimer - dt);
+    this.shieldTimer = Math.max(0, this.shieldTimer - simDt);
+    this.buffTimer = Math.max(0, this.buffTimer - simDt);
     this.attackAnimTimer = Math.max(0, this.attackAnimTimer - dt);
     this.comboResetTimer = Math.max(0, this.comboResetTimer - dt);
     if (this.comboResetTimer <= 0) {
@@ -2078,7 +2531,10 @@ export class AetherfallEngine {
       this.playerVelZ = 0;
       if (this.squadCount === 1 && this.downedTimer <= 0 && !this.defeatSent) {
         this.defeatSent = true;
-        this.callbacks.onAllPlayersDowned();
+        this.callbacks.onAllPlayersDowned(
+          this.gameMode === 'ranked',
+          this.gameMode === 'ranked' ? Math.max(0, this.rankedStage - 1) : 0
+        );
       }
     } else if (this.staggerTimer > 0) {
       this.playerX += this.staggerKnockX * dt;
@@ -2198,8 +2654,16 @@ export class AetherfallEngine {
         this.staggerTimer > 0,
         dashProgress
       );
-      if (stepped && this.mode === 'battle') {
-        soundEngine.playSfx('step');
+      if (stepped) {
+        soundEngine.playSfx('step', { surface: this.getFootstepSurface() });
+        this.spawnDustPuff(this.playerX, this.playerZ);
+      }
+    }
+
+    // Idle breathing animation for Lobby courtyard squad companions
+    if (this.mode === 'lobby') {
+      for (const compRig of this.lobbyCompanionRigs) {
+        animateHeroRig(compRig, 0, 'none', 0, false, false, elapsed, dt);
       }
     }
 
@@ -2225,19 +2689,28 @@ export class AetherfallEngine {
       );
     }
 
-    // Lock-On camera tracking (smoothly points camera over shoulder toward locked enemy when user isn't dragging)
+    // Lock-On or gentle behind-hero chase follow (never fights manual screen drag!)
     const lockedTarget = this.monsters.find((m) => m.id === this.lockedMonsterId && !m.dead);
     if (lockedTarget && this.camPointerId === null && (this.mode === 'battle' || this.nearTrainingDummy)) {
       const targetYaw = Math.atan2(this.playerX - lockedTarget.x, this.playerZ - lockedTarget.z);
-      let diff = targetYaw - this.camYaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
+      const diff = normalizeAngleDelta(targetYaw - this.camYaw);
       this.camYaw += diff * (1 - Math.exp(-5.5 * dt));
+    } else if (
+      this.mode === 'battle' &&
+      speedFactor > 0.2 &&
+      this.camPointerId === null &&
+      this.camUserDragPauseTimer <= 0
+    ) {
+      const desiredChaseYaw = this.playerRotY + Math.PI;
+      const diff = normalizeAngleDelta(desiredChaseYaw - this.camYaw);
+      this.camYaw += diff * Math.min(1, dt * 0.65);
     }
 
-    // Third-person Over-the-Shoulder Camera + Wall Collision + Micro Screen Shake on Combo Finisher
-    const camDist = this.mode === 'lobby' ? 6.6 : 6.9;
-    const shoulderOffset = this.mode === 'lobby' ? 0.55 : 0.92;
+    // Third-person Over-the-Shoulder Camera + Ultimate Zoom Kick + Wall Collision
+    const ultZoomKick =
+      this.cinematicTimer > 0 ? Math.sin((this.cinematicTimer / 0.68) * Math.PI) * 1.45 : 0;
+    const camDist = (this.mode === 'lobby' ? 6.9 : 6.9) - ultZoomKick;
+    const shoulderOffset = this.mode === 'lobby' ? 0.52 : 0.92;
     const rightX = Math.cos(this.camYaw);
     const rightZ = -Math.sin(this.camYaw);
 
@@ -2275,9 +2748,9 @@ export class AetherfallEngine {
     this.camera.lookAt(_camLook);
 
     if (this.mode === 'battle') {
-      this.updateBattleLogic(dt, elapsed);
+      this.updateBattleLogic(simDt, elapsed);
     } else {
-      this.updateLobbyDummyLogic(dt, elapsed);
+      this.updateLobbyDummyLogic(simDt, elapsed);
     }
 
     // Update VFX
@@ -2452,11 +2925,20 @@ export class AetherfallEngine {
     if (this.isHost) {
       const aliveCount = this.monsters.filter((m) => !m.dead).length;
       if (aliveCount === 0 && !this.victorySent) {
-        if (this.wave < 5) {
+        if (this.gameMode === 'ranked') {
+          if (this.rankedStage < 10) {
+            const cleared = this.rankedStage;
+            this.callbacks.onRankedStageClear?.(cleared);
+            this.loadRankedStage(cleared + 1, false);
+          } else {
+            this.victorySent = true;
+            this.callbacks.onMapVictory(this.mapId, this.difficulty, true, 10);
+          }
+        } else if (this.wave < 5) {
           this.spawnWave(this.wave + 1);
         } else {
           this.victorySent = true;
-          this.callbacks.onMapVictory(this.mapId, this.difficulty);
+          this.callbacks.onMapVictory(this.mapId, this.difficulty, false, 0);
         }
       }
 
@@ -2864,7 +3346,23 @@ export class AetherfallEngine {
 
     const locked = this.monsters.find((m) => m.id === this.lockedMonsterId && !m.dead);
     const boss = this.mode === 'battle' ? this.monsters.find((m) => m.isBoss && !m.dead) : undefined;
+    soundEngine.setBossOrchestra(Boolean(boss), Boolean(boss?.enraged));
     const mapDef = MAP_DEFINITIONS.find((m) => m.id === this.mapId) || MAP_DEFINITIONS[0];
+
+    const projectAnchor = (wx: number, wy: number, wz: number) => {
+      if (this.mode !== 'lobby') return { x: 0, y: 0, visible: false };
+      _vec3A.set(wx, wy, wz).project(this.camera);
+      if (_vec3A.z > 1 || _vec3A.z < -1) return { x: 0, y: 0, visible: false };
+      const sx = ((_vec3A.x + 1) / 2) * w;
+      const sy = ((-_vec3A.y + 1) / 2) * h;
+      const visible = sx > w * 0.06 && sx < w * 0.94 && sy > h * 0.14 && sy < h * 0.72;
+      return { x: Math.round(sx), y: Math.round(sy), visible };
+    };
+
+    const lobbyAnchors = {
+      blacksmith: projectAnchor(-11, 3.05, -7),
+      gacha: projectAnchor(11, 3.35, -7),
+    };
 
     let nearbyDownedUser: string | null = null;
     if (this.mode === 'battle' && !this.isDowned) {
@@ -2944,8 +3442,14 @@ export class AetherfallEngine {
           }
         : null,
       waveText:
-        this.wave === 5
-          ? 'GELOMBANG 5 / 5'
+        this.gameMode === 'ranked'
+          ? this.rankedStage === 10
+            ? 'STAGE 10 / 10 (FINAL BOSS)'
+            : this.rankedStage === 5
+            ? 'STAGE 5 / 10 (MINI-BOSS)'
+            : `STAGE ${this.rankedStage} / 10`
+          : this.wave === 5
+          ? 'GELOMBANG 5 / 5 (FINAL BOSS)'
           : this.wave === 3
           ? 'MINI-BOSS · GELOMBANG 3 / 5'
           : `GELOMBANG ${this.wave} / 5`,
@@ -2956,8 +3460,13 @@ export class AetherfallEngine {
       shieldRemaining: this.shieldTimer,
       buffRemaining: this.buffTimer,
       comboStep: this.comboStep,
+      ultimateCharge: Math.round(this.ultimateCharge),
+      cinematicActive: this.cinematicTimer > 0,
+      gameMode: this.gameMode,
+      rankedStage: this.rankedStage,
       nearTrainingDummy: this.nearTrainingDummy,
       activeWeaponElement: stats.weaponElement,
+      lobbyAnchors,
       trainingDps: {
         dps,
         totalDamage: this.dummyTotalDamage,
@@ -2974,15 +3483,12 @@ export class AetherfallEngine {
     });
   }
 
-  public requestPointerLock() {
-    this.renderer.domElement.requestPointerLock?.();
-  }
-
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.unbindEvents();
+    this.clearLobbyCompanions();
     this.clearBattleEntities();
     if (this.envHandle) this.envHandle.dispose();
     this.shadowTex.dispose();

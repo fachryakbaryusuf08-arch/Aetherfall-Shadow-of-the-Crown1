@@ -4,10 +4,13 @@ import { soundEngine } from './audio/soundEngine';
 import { AuthScreen } from './components/AuthScreen';
 import { BattleHud } from './components/BattleHud';
 import { DailyQuestModal } from './components/DailyQuestModal';
+import { RankTierEmblem } from './components/FantasyIcons';
 import { GachaModal } from './components/GachaModal';
 import { LobbyHud } from './components/LobbyHud';
 import { OrientationOverlay } from './components/OrientationOverlay';
 import { ProfileModal } from './components/ProfileModal';
+import { RankedLeaderboardModal } from './components/RankedLeaderboardModal';
+import { RedeemModal } from './components/RedeemModal';
 import { RoomModal } from './components/RoomModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ShopModal } from './components/ShopModal';
@@ -18,9 +21,11 @@ import {
   SHOP_GEAR_CATALOG,
   computePlayerCombatStats,
   expForNextLevel,
+  getRankTierMeta,
   makeGearItemFromTemplate,
 } from './data/gameData';
 import { AetherfallEngine, type EngineHudSnapshot } from './game/AetherfallEngine';
+import { calculateRankedPointsAward, getRankTierFromRp } from './game/combatMath';
 import {
   clearLocalSession,
   createFreshDailyQuests,
@@ -42,9 +47,11 @@ import type {
   CloudSyncStatus,
   Difficulty,
   DropItemRuntime,
+  GameModeType,
   GameSettings,
   PlayerProfile,
   QuickChatMessage,
+  RankTier,
   RoomData,
   RoomPlayerState,
 } from './types/game';
@@ -83,8 +90,16 @@ const INITIAL_HUD: EngineHudSnapshot = {
   shieldRemaining: 0,
   buffRemaining: 0,
   comboStep: 1,
+  ultimateCharge: 0,
+  cinematicActive: false,
+  gameMode: 'normal',
+  rankedStage: 1,
   nearTrainingDummy: false,
   activeWeaponElement: 'Light',
+  lobbyAnchors: {
+    blacksmith: { x: 260, y: 360, visible: true },
+    gacha: { x: 1120, y: 360, visible: true },
+  },
   trainingDps: { dps: 0, totalDamage: 0, maxHit: 0, activeSeconds: 0 },
   radarData: {
     arenaRadius: 23,
@@ -106,20 +121,20 @@ function createDemoPreviewProfile(): PlayerProfile {
     display_name: 'Fachry',
     bio: 'Ksatria Pelindung Aetherfall.',
     avatar_url: AVATAR_PRESETS[0].url,
-    active_title: 'Crown Seeker',
-    unlocked_titles: ['Adventurer of Aetherfall', 'Crown Seeker'],
+    active_title: 'Penakluk Treant',
+    unlocked_titles: ['Adventurer of Aetherfall', 'Penakluk Treant', 'Crown Seeker'],
     active_class: 'Paladin',
-    level: 16,
+    level: 24,
     exp: 840,
-    gold: 24500,
-    summon_tickets: 12,
+    gold: 84520,
+    summon_tickets: 24,
     equipped_weapon: sword.uid,
     equipped_armor: armor.uid,
     unlocked_maps: [1, 2, 3, 4, 5, 6, 7, 8],
     claimed_codes: [],
     gearItems: [sword, armor],
     meta: {
-      crystals: 45,
+      crystals: 180,
       healthPotions: 5,
       manaElixirs: 3,
       equippedRelicUid: null,
@@ -130,6 +145,9 @@ function createDemoPreviewProfile(): PlayerProfile {
       kills: 42,
       bossKills: 4,
       questsCleared: 6,
+      rankedRp: 920,
+      rankedTier: 'Gold',
+      rankedHighestStage: 7,
       dailyQuests: createFreshDailyQuests(),
     },
   };
@@ -150,16 +168,28 @@ export default function App() {
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('synced');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sceneMode, setSceneMode] = useState<'lobby' | 'battle'>('lobby');
+  const [selectedMode, setSelectedMode] = useState<GameModeType>('normal');
   const [activeModal, setActiveModal] = useState<
-    null | 'profile' | 'shop' | 'gacha' | 'dailyQuests' | 'room' | 'settings'
+    null | 'profile' | 'shop' | 'gacha' | 'dailyQuests' | 'room' | 'settings' | 'redeem' | 'leaderboard'
   >(null);
 
   const [currentRoom, setCurrentRoom] = useState<RoomData | null>(null);
   const [roomPlayers, setRoomPlayers] = useState<RoomPlayerState[]>([]);
   const [quickChatMessages, setQuickChatMessages] = useState<QuickChatMessage[]>([]);
   const [battleHud, setBattleHud] = useState<EngineHudSnapshot>(INITIAL_HUD);
+  const [rankedToast, setRankedToast] = useState<string | null>(null);
   const [battleResult, setBattleResult] = useState<
-    null | { victory: boolean; mapId: number; goldEarned: number; expEarned: number; unlockedNext?: number }
+    null | {
+      victory: boolean;
+      mapId: number;
+      goldEarned: number;
+      expEarned: number;
+      unlockedNext?: number;
+      isRanked?: boolean;
+      rankedStageCleared?: number;
+      rpDelta?: number;
+      newTier?: RankTier;
+    }
   >(null);
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -167,12 +197,15 @@ export default function App() {
   const profileRef = useRef<PlayerProfile | null>(null);
   const roomRef = useRef<RoomData | null>(null);
   const roomPlayersRef = useRef<RoomPlayerState[]>([]);
+  const selectedModeRef = useRef<GameModeType>('normal');
   const roomSubRef = useRef<ReturnType<typeof subscribeRoomRealtime> | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const rankedToastTimerRef = useRef<number | null>(null);
 
   profileRef.current = profile;
   roomRef.current = currentRoom;
   roomPlayersRef.current = roomPlayers;
+  selectedModeRef.current = selectedMode;
 
   // Persistent Auto-Login on mount from localStorage (aetherfall_session), with optional ?autostart=1 preview mode
   useEffect(() => {
@@ -293,7 +326,8 @@ export default function App() {
       unlockMapId?: number,
       bossTitle?: string,
       isBossKill = false,
-      isExpeditionClear = false
+      isExpeditionClear = false,
+      rankedPatch?: { rpDelta: number; stageReached: number }
     ) => {
       updateProfileWithCloudSave((prev) => {
         let level = prev.level;
@@ -311,6 +345,10 @@ export default function App() {
           titles.push(bossTitle);
         }
         const curDaily = normalizeDailyQuests(prev.meta.dailyQuests);
+        const nextRp = Math.max(0, (prev.meta.rankedRp ?? 0) + (rankedPatch?.rpDelta ?? 0));
+        const nextTier = getRankTierFromRp(nextRp);
+        const nextHighest = Math.max(prev.meta.rankedHighestStage ?? 0, rankedPatch?.stageReached ?? 0);
+
         return {
           ...prev,
           level,
@@ -320,12 +358,15 @@ export default function App() {
           unlocked_titles: titles,
           meta: {
             ...prev.meta,
-            kills: prev.meta.kills + (isExpeditionClear ? 0 : 1),
+            kills: prev.meta.kills + (isExpeditionClear || rankedPatch ? 0 : 1),
             bossKills: prev.meta.bossKills + (!isExpeditionClear && isBossKill ? 1 : 0),
             questsCleared: prev.meta.questsCleared + (isExpeditionClear ? 1 : 0),
+            rankedRp: nextRp,
+            rankedTier: nextTier,
+            rankedHighestStage: nextHighest,
             dailyQuests: {
               ...curDaily,
-              kills: curDaily.kills + (isExpeditionClear ? 0 : 1),
+              kills: curDaily.kills + (isExpeditionClear || rankedPatch ? 0 : 1),
               bossKills: curDaily.bossKills + (!isExpeditionClear && isBossKill ? 1 : 0),
               expeditions: curDaily.expeditions + (isExpeditionClear ? 1 : 0),
             },
@@ -334,6 +375,56 @@ export default function App() {
       });
     },
     [updateProfileWithCloudSave]
+  );
+
+  const handleVictoryLocal = useCallback(
+    (mapId: number, diff: Difficulty, isRanked = false, rankedStageCleared = 0) => {
+      const mapDef = MAP_DEFINITIONS.find((m) => m.id === mapId) || MAP_DEFINITIONS[0];
+      const mult = DIFFICULTY_MULTIPLIERS[diff].reward;
+
+      if (isRanked) {
+        const stages = Math.max(1, rankedStageCleared || 10);
+        const goldEarned = Math.round(3200 * mult * (stages / 5));
+        const expEarned = Math.round(1800 * mult * (stages / 5));
+        const rpDelta = calculateRankedPointsAward(stages, true, diff);
+        const prevRp = profileRef.current?.meta.rankedRp ?? 0;
+        const newTier = getRankTierFromRp(prevRp + rpDelta);
+        soundEngine.playSfx('legendary');
+        grantRewards(goldEarned, expEarned, undefined, 'Ranked Sovereign', false, true, {
+          rpDelta,
+          stageReached: stages,
+        });
+        setBattleResult({
+          victory: true,
+          mapId,
+          goldEarned,
+          expEarned,
+          isRanked: true,
+          rankedStageCleared: stages,
+          rpDelta,
+          newTier,
+        });
+        return;
+      }
+
+      const goldEarned = Math.round(mapDef.rewardGold * mult);
+      const expEarned = Math.round(mapDef.rewardExp * mult);
+      const nextMap = mapId < 8 ? mapId + 1 : undefined;
+      const titleMap: Record<number, string> = {
+        1: 'Vale Liberator',
+        2: 'Citadel Ascendant',
+        3: 'Frostpeak Conqueror',
+        4: 'Crypt Vanquisher',
+        5: 'Swamp Bane',
+        6: 'Abyssal Diver',
+        7: 'Volcanis Forgemaster',
+        8: 'Shadow of the Crown',
+      };
+      soundEngine.playSfx('legendary');
+      grantRewards(goldEarned, expEarned, nextMap, titleMap[mapId], false, true);
+      setBattleResult({ victory: true, mapId, goldEarned, expEarned, unlockedNext: nextMap });
+    },
+    [grantRewards]
   );
 
   // Initialize Three.js Engine once user logs in
@@ -383,11 +474,49 @@ export default function App() {
         const curUser = profileRef.current?.username || 'player';
         roomSubRef.current?.sendTeamEffect({ kind, amount, targetUser, fromUser: curUser });
       },
-      onMapVictory: (mapId, diff) => {
-        roomSubRef.current?.sendVictory({ mapId, difficulty: diff });
-        handleVictoryLocal(mapId, diff);
+      onRankedStageClear: (stageCleared: number) => {
+        const bonusGold = stageCleared * 280;
+        const bonusExp = stageCleared * 110;
+        soundEngine.playSfx('legendary');
+        grantRewards(bonusGold, bonusExp, undefined, undefined, false, false, {
+          rpDelta: 0,
+          stageReached: stageCleared,
+        });
+        setRankedToast(
+          `STAGE ${stageCleared} SELESAI! (+${bonusGold.toLocaleString()} Gold) · Memasuki Stage ${Math.min(10, stageCleared + 1)}...`
+        );
+        if (rankedToastTimerRef.current !== null) window.clearTimeout(rankedToastTimerRef.current);
+        rankedToastTimerRef.current = window.setTimeout(() => setRankedToast(null), 3200);
       },
-      onAllPlayersDowned: () => {
+      onMapVictory: (mapId, diff, isRanked, rankedStageCleared) => {
+        roomSubRef.current?.sendVictory({ mapId, difficulty: diff });
+        handleVictoryLocal(mapId, diff, Boolean(isRanked), rankedStageCleared || 0);
+      },
+      onAllPlayersDowned: (isRanked, rankedStageCleared) => {
+        if (isRanked) {
+          const cleared = Math.max(0, rankedStageCleared || 0);
+          const diff = roomRef.current?.difficulty || 'Normal';
+          const rpDelta = calculateRankedPointsAward(cleared, false, diff);
+          const prevRp = profileRef.current?.meta.rankedRp ?? 0;
+          const newTier = getRankTierFromRp(prevRp + rpDelta);
+          const goldEarned = cleared * 150;
+          const expEarned = cleared * 65;
+          grantRewards(goldEarned, expEarned, undefined, undefined, false, false, {
+            rpDelta,
+            stageReached: cleared,
+          });
+          setBattleResult({
+            victory: false,
+            mapId: roomRef.current?.map_id || 1,
+            goldEarned,
+            expEarned,
+            isRanked: true,
+            rankedStageCleared: cleared,
+            rpDelta,
+            newTier,
+          });
+          return;
+        }
         setBattleResult({ victory: false, mapId: roomRef.current?.map_id || 1, goldEarned: 0, expEarned: 0 });
       },
     });
@@ -397,7 +526,22 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const battleParam = Number(params.get('battle') || '0');
     const waveParam = Number(params.get('wave') || '1');
-    if (params.get('autostart') === '1' && battleParam >= 1 && battleParam <= 8) {
+    const modeParam = params.get('mode');
+    const stageParam = Number(params.get('stage') || '1');
+    if (params.get('autostart') === '1' && modeParam === 'ranked') {
+      const initStage = stageParam >= 1 && stageParam <= 10 ? stageParam : 1;
+      setSelectedMode('ranked');
+      setCurrentRoom({
+        room_code: 'RANKD',
+        host_username: profile.username,
+        map_id: 8,
+        difficulty: 'Hard',
+        status: 'playing',
+        max_players: 1,
+      });
+      setSceneMode('battle');
+      engine.startRankedMode('Hard', true, 1, initStage);
+    } else if (params.get('autostart') === '1' && battleParam >= 1 && battleParam <= 8) {
       setCurrentRoom({
         room_code: 'SOLO',
         host_username: profile.username,
@@ -417,30 +561,6 @@ export default function App() {
     // Intentionally initialize once upon login; profile/settings synced via engine methods
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(profile)]);
-
-  const handleVictoryLocal = useCallback(
-    (mapId: number, diff: Difficulty) => {
-      const mapDef = MAP_DEFINITIONS.find((m) => m.id === mapId) || MAP_DEFINITIONS[0];
-      const mult = DIFFICULTY_MULTIPLIERS[diff].reward;
-      const goldEarned = Math.round(mapDef.rewardGold * mult);
-      const expEarned = Math.round(mapDef.rewardExp * mult);
-      const nextMap = mapId < 8 ? mapId + 1 : undefined;
-      const titleMap: Record<number, string> = {
-        1: 'Vale Liberator',
-        2: 'Citadel Ascendant',
-        3: 'Frostpeak Conqueror',
-        4: 'Crypt Vanquisher',
-        5: 'Swamp Bane',
-        6: 'Abyssal Diver',
-        7: 'Volcanis Forgemaster',
-        8: 'Shadow of the Crown',
-      };
-      soundEngine.playSfx('legendary');
-      grantRewards(goldEarned, expEarned, nextMap, titleMap[mapId], false, true);
-      setBattleResult({ victory: true, mapId, goldEarned, expEarned, unlockedNext: nextMap });
-    },
-    [grantRewards]
-  );
 
   // Sync profile changes to 3D rig
   useEffect(() => {
@@ -472,12 +592,21 @@ export default function App() {
             setBattleResult(null);
             setSceneMode('battle');
             const isHost = updatedRoom.host_username === profileRef.current?.username;
-            engineRef.current?.startBattleMap(
-              updatedRoom.map_id,
-              updatedRoom.difficulty,
-              isHost,
-              Math.max(1, roomPlayersRef.current.length)
-            );
+            if (selectedModeRef.current === 'ranked') {
+              engineRef.current?.startRankedMode(
+                updatedRoom.difficulty,
+                isHost,
+                Math.max(1, roomPlayersRef.current.length),
+                1
+              );
+            } else {
+              engineRef.current?.startBattleMap(
+                updatedRoom.map_id,
+                updatedRoom.difficulty,
+                isHost,
+                Math.max(1, roomPlayersRef.current.length)
+              );
+            }
           } else if (updatedRoom.status === 'lobby') {
             setSceneMode('lobby');
             engineRef.current?.enterLobby();
@@ -581,27 +710,53 @@ export default function App() {
     engineRef.current?.syncRemotePlayers([]);
   };
 
+  const handleStartSoloExpedition = (mapId: number, difficulty: Difficulty, mode: GameModeType) => {
+    if (!profile) return;
+    setSelectedMode(mode);
+    setActiveModal(null);
+    setBattleResult(null);
+    setCurrentRoom({
+      room_code: mode === 'ranked' ? 'RANKD' : 'SOLO',
+      host_username: profile.username,
+      map_id: mapId,
+      difficulty,
+      status: 'playing',
+      max_players: 1,
+    });
+    setSceneMode('battle');
+    if (mode === 'ranked') {
+      engineRef.current?.startRankedMode(difficulty, true, 1, 1);
+    } else {
+      engineRef.current?.startBattleMap(mapId, difficulty, true, 1);
+    }
+  };
+
   const handleStartExpedition = async () => {
     if (!currentRoom || !profile) return;
     setActiveModal(null);
     setBattleResult(null);
     setSceneMode('battle');
     await updateRoomMeta(currentRoom.room_code, { status: 'playing' });
-    engineRef.current?.startBattleMap(
-      currentRoom.map_id,
-      currentRoom.difficulty,
-      currentRoom.host_username === profile.username,
-      Math.max(1, roomPlayers.length)
-    );
+    const isHost = currentRoom.host_username === profile.username;
+    if (selectedMode === 'ranked') {
+      engineRef.current?.startRankedMode(currentRoom.difficulty, isHost, Math.max(1, roomPlayers.length), 1);
+    } else {
+      engineRef.current?.startBattleMap(
+        currentRoom.map_id,
+        currentRoom.difficulty,
+        isHost,
+        Math.max(1, roomPlayers.length)
+      );
+    }
   };
 
   const handleExitBattleToLobby = async () => {
     setBattleResult(null);
+    setRankedToast(null);
     setSceneMode('lobby');
-    if (document.pointerLockElement) {
-      document.exitPointerLock?.();
-    }
-    if (currentRoom && profile && currentRoom.host_username === profile.username) {
+    if (currentRoom && (currentRoom.room_code === 'SOLO' || currentRoom.room_code === 'RANKD')) {
+      setCurrentRoom(null);
+    } else if (currentRoom && profile && currentRoom.host_username === profile.username) {
       await updateRoomMeta(currentRoom.room_code, { status: 'lobby' });
     }
     engineRef.current?.enterLobby();
@@ -647,6 +802,14 @@ export default function App() {
           {/* Dedicated 3D WebGL Viewport */}
           <div ref={canvasMountRef} className="fixed inset-0 h-full w-full" />
 
+          {rankedToast && sceneMode === 'battle' && (
+            <div className="pointer-events-none fixed top-24 left-1/2 -translate-x-1/2 z-40">
+              <div className="df-frame-gold rounded-sm px-5 py-2 font-display text-xs sm:text-sm font-black tracking-wider text-[#fef3c7] uppercase shadow-2xl">
+                {rankedToast}
+              </div>
+            </div>
+          )}
+
           {sceneMode === 'lobby' ? (
             <LobbyHud
               profile={profile}
@@ -662,6 +825,8 @@ export default function App() {
               onOpenShop={() => setActiveModal('shop')}
               onOpenGacha={() => setActiveModal('gacha')}
               onOpenDailyQuests={() => setActiveModal('dailyQuests')}
+              onOpenRedeem={() => setActiveModal('redeem')}
+              onOpenLeaderboard={() => setActiveModal('leaderboard')}
               onOpenRoom={() => setActiveModal('room')}
               onOpenSettings={() => setActiveModal('settings')}
               onAttack={() => engineRef.current?.triggerBasicAttack()}
@@ -690,10 +855,10 @@ export default function App() {
               onAttack={() => engineRef.current?.triggerBasicAttack()}
               onDash={() => engineRef.current?.triggerDash()}
               onSkill={(k) => engineRef.current?.triggerSkill(k)}
+              onUltimate={() => engineRef.current?.triggerUltimate()}
               onPotion={handleUsePotion}
               onToggleLock={() => engineRef.current?.toggleLockOn()}
               onRevive={() => engineRef.current?.tryReviveNearby()}
-              onLockPointer={() => engineRef.current?.requestPointerLock()}
             />
           )}
 
@@ -731,6 +896,21 @@ export default function App() {
             />
           )}
 
+          {activeModal === 'redeem' && (
+            <RedeemModal
+              profile={profile}
+              onUpdateProfile={(next) => updateProfileWithCloudSave(next)}
+              onClose={() => setActiveModal(null)}
+            />
+          )}
+
+          {activeModal === 'leaderboard' && (
+            <RankedLeaderboardModal
+              profile={profile}
+              onClose={() => setActiveModal(null)}
+            />
+          )}
+
           {activeModal === 'settings' && (
             <SettingsModal
               settings={settings}
@@ -746,6 +926,9 @@ export default function App() {
               profile={profile}
               currentRoom={currentRoom}
               roomPlayers={roomPlayers}
+              selectedMode={selectedMode}
+              onSelectMode={setSelectedMode}
+              onStartSoloExpedition={handleStartSoloExpedition}
               onCreateRoom={handleCreateRoom}
               onJoinRoom={handleJoinRoom}
               onLeaveRoom={handleLeaveRoom}
@@ -766,10 +949,10 @@ export default function App() {
 
           {/* Victory / Defeat Result Overlay */}
           {battleResult && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4">
               <div
                 className={`w-full max-w-md rounded-sm p-6 text-center shadow-2xl ${
-                  battleResult.victory ? 'df-glass' : 'df-glass-boss'
+                  battleResult.victory ? 'df-frame' : 'df-boss-bar-ornate'
                 }`}
               >
                 {battleResult.victory ? (
@@ -777,9 +960,13 @@ export default function App() {
                     <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-[#C8A96E] bg-amber-500/20">
                       <Trophy className="h-7 w-7 text-[#f2d492]" />
                     </div>
-                    <h2 className="font-display text-2xl font-extrabold text-[#f2d492]">Kemenangan Agung!</h2>
+                    <h2 className="font-display text-2xl font-extrabold text-[#f2d492]">
+                      {battleResult.isRanked ? 'Ranked 10 Stage Selesai!' : 'Kemenangan Agung!'}
+                    </h2>
                     <p className="mt-1 text-xs text-stone-300">
-                      Boss wilayah {MAP_DEFINITIONS.find((m) => m.id === battleResult.mapId)?.name} berhasil ditaklukkan!
+                      {battleResult.isRanked
+                        ? 'Seluruh 10 Stage Ranked & Malakor The Fallen King berhasil ditaklukkan!'
+                        : `Boss wilayah ${MAP_DEFINITIONS.find((m) => m.id === battleResult.mapId)?.name} berhasil ditaklukkan!`}
                     </p>
                     <div className="my-4 grid grid-cols-2 gap-2.5 text-xs font-mono-num">
                       <div className="rounded-sm border border-[#C8A96E]/30 bg-[#090c13] p-3">
@@ -791,6 +978,14 @@ export default function App() {
                         <div className="text-base font-bold text-sky-300">+{battleResult.expEarned.toLocaleString()}</div>
                       </div>
                     </div>
+                    {battleResult.isRanked && typeof battleResult.rpDelta === 'number' && battleResult.newTier && (
+                      <div className={`mb-4 flex items-center justify-center gap-2 rounded-sm border px-3 py-2 text-xs ${getRankTierMeta(battleResult.newTier).border} ${getRankTierMeta(battleResult.newTier).bg}`}>
+                        <RankTierEmblem tier={battleResult.newTier} className="h-5 w-5" />
+                        <span className="font-mono-num font-bold text-amber-200">
+                          +{battleResult.rpDelta} RP · Tier {battleResult.newTier}
+                        </span>
+                      </div>
+                    )}
                     {battleResult.unlockedNext && (
                       <div className="mb-4 rounded-sm border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
                         Map Baru Terbuka: {MAP_DEFINITIONS.find((m) => m.id === battleResult.unlockedNext)?.name}!
@@ -802,16 +997,28 @@ export default function App() {
                     <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-rose-500/60 bg-rose-950/50">
                       <RotateCcw className="h-7 w-7 text-rose-300" />
                     </div>
-                    <h2 className="font-display text-2xl font-extrabold text-rose-300">Ekspedisi Gagal</h2>
+                    <h2 className="font-display text-2xl font-extrabold text-rose-300">
+                      {battleResult.isRanked ? 'Ranked Terhenti' : 'Ekspedisi Gagal'}
+                    </h2>
                     <p className="mt-1 mb-4 text-xs text-stone-300">
-                      Seluruh anggota squad tumbang. Tingkatkan gear di Pandai Besi dan coba kembali!
+                      {battleResult.isRanked
+                        ? `Berhasil mencapai Stage ${(battleResult.rankedStageCleared ?? 0) + 1} (${battleResult.rankedStageCleared ?? 0} Stage tuntas).`
+                        : 'Seluruh anggota squad tumbang. Tingkatkan gear di Pandai Besi dan coba kembali!'}
                     </p>
+                    {battleResult.isRanked && typeof battleResult.rpDelta === 'number' && battleResult.rpDelta > 0 && battleResult.newTier && (
+                      <div className={`mb-4 flex items-center justify-center gap-2 rounded-sm border px-3 py-2 text-xs ${getRankTierMeta(battleResult.newTier).border} ${getRankTierMeta(battleResult.newTier).bg}`}>
+                        <RankTierEmblem tier={battleResult.newTier} className="h-5 w-5" />
+                        <span className="font-mono-num font-bold text-amber-200">
+                          +{battleResult.rpDelta} RP · Tier {battleResult.newTier}
+                        </span>
+                      </div>
+                    )}
                   </>
                 )}
                 <button
                   type="button"
                   onClick={handleExitBattleToLobby}
-                  className="w-full rounded-sm border border-[#f2d492]/75 bg-gradient-to-b from-[#e5c98b] via-[#c89d4c] to-[#8a6121] py-2.5 text-sm font-extrabold text-stone-950 hover:brightness-110"
+                  className="df-frame-gold w-full rounded-sm py-2.5 font-display text-sm font-black tracking-wider text-[#fef3c7] uppercase hover:brightness-110"
                 >
                   Kembali ke Lobi Safe Zone
                 </button>

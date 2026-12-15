@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MessageSquare, Send, X } from 'lucide-react';
+import { MessageSquare, Send, Users, X } from 'lucide-react';
 import { soundEngine } from '../audio/soundEngine';
 import type { QuickChatMessage } from '../types/game';
 
@@ -12,7 +12,7 @@ const TACTICAL_PRESETS = [
   'Fokus Boss!',
   'Hindari AoE Merah!',
   'Butuh Heal!',
-  'Serang Sekarang!',
+  'Ultimate Siap!',
   'Mantap Tim!',
 ];
 
@@ -20,7 +20,8 @@ export function QuickChatWidget({ messages, onSendMessage }: QuickChatWidgetProp
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
 
-  const visibleFeed = messages.slice(-3);
+  const visibleFeed = messages.slice(-2);
+  const latestMsg = visibleFeed[visibleFeed.length - 1];
 
   const sendText = (text: string) => {
     const trimmed = text.trim();
@@ -38,15 +39,15 @@ export function QuickChatWidget({ messages, onSendMessage }: QuickChatWidgetProp
       onClick={(e) => e.stopPropagation()}
       className="pointer-events-auto relative flex flex-col items-start gap-1.5 z-30 touch-none"
     >
-      {/* Recent squad chat messages feed */}
+      {/* Compact upward messages when more than 1 recent message */}
       {visibleFeed.length > 0 && !open && (
         <div className="flex flex-col gap-1 max-w-[240px]">
           {visibleFeed.map((m) => (
             <div
               key={m.id}
-              className="df-glass rounded-sm px-2.5 py-1 text-[11px] leading-snug text-stone-100"
+              className="df-frame rounded-sm px-2.5 py-1 text-[10px] leading-snug text-stone-100"
             >
-              <span className="font-bold text-[#C8A96E]">{m.sender}: </span>
+              <span className="font-bold text-[#e5c98b]">{m.sender}: </span>
               <span className="text-stone-200">{m.text}</span>
             </div>
           ))}
@@ -55,10 +56,10 @@ export function QuickChatWidget({ messages, onSendMessage }: QuickChatWidgetProp
 
       {/* Expandable quick-chat drawer */}
       {open && (
-        <div className="df-glass w-[245px] rounded-sm p-2.5 space-y-2">
+        <div className="df-frame w-[250px] rounded-sm p-2.5 space-y-2">
           <div className="flex items-center justify-between border-b border-[#C8A96E]/30 pb-1.5">
             <span className="font-display text-[11px] font-bold tracking-wide text-[#e5c98b]">
-              Quick Chat Mabar
+              Quick Chat Squad
             </span>
             <button
               type="button"
@@ -116,7 +117,7 @@ export function QuickChatWidget({ messages, onSendMessage }: QuickChatWidgetProp
         </div>
       )}
 
-      {/* Compact Quick Chat toggle button */}
+      {/* Slim horizontal dark-iron Quick Chat bar matching reference HUD bottom-left */}
       <button
         type="button"
         onPointerDown={(e) => {
@@ -124,11 +125,16 @@ export function QuickChatWidget({ messages, onSendMessage }: QuickChatWidgetProp
           soundEngine.playSfx('click');
           setOpen((v) => !v);
         }}
-        className="df-glass flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[11px] font-semibold text-[#e5c98b] hover:border-[#e5c98b] transition"
+        className="df-frame flex w-[195px] sm:w-[235px] items-center justify-between gap-2 rounded-sm px-2.5 py-1.5 text-[11px] font-semibold text-stone-300 hover:border-[#f0d48f] transition"
         title="Quick Chat Squad Mabar"
       >
-        <MessageSquare className="h-3.5 w-3.5 text-[#C8A96E]" />
-        <span>Chat Tim</span>
+        <span className="flex items-center gap-2 min-w-0">
+          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#C8A96E]" />
+          <span className="truncate text-[10px] text-stone-300">
+            {latestMsg ? `${latestMsg.sender}: ${latestMsg.text}` : 'Chat Tim...'}
+          </span>
+        </span>
+        <Users className="h-3.5 w-3.5 shrink-0 text-[#C8A96E]/75" />
       </button>
     </div>
   );

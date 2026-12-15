@@ -5,7 +5,12 @@ import {
   advanceComboStep,
   applyStunGaugeHit,
   calculateElementalHit,
+  calculateRankedPointsAward,
   clampJoystickOrigin,
+  computeRankedStageParams,
+  computeSoftAutoTargetYaw,
+  computeUltimateChargeGain,
+  getRankTierFromRp,
   isValidJoystickStart,
   projectToMinimapRadar,
   shouldTriggerPhase2Enrage,
@@ -126,4 +131,58 @@ test('sortInventoryItems orders Equipped first, then Rarity, Enhance, and Power,
     byNewest.map((i) => i.uid),
     ['common_eq', 'epic_8', 'rare_3', 'leg_0', 'leg_5']
   );
+});
+
+test('computeUltimateChargeGain scales for skills, crits, and multi-hits with cap', () => {
+  assert.equal(computeUltimateChargeGain(false, false, 1), 8);
+  assert.equal(computeUltimateChargeGain(true, false, 1), 12);
+  assert.equal(computeUltimateChargeGain(false, true, 1), 13);
+  assert.ok(computeUltimateChargeGain(true, true, 4) <= 34);
+});
+
+test('computeRankedStageParams configures Stages 1-10 with Stage 5 Mini-Boss and Stage 10 Final Boss', () => {
+  const s1 = computeRankedStageParams(1);
+  assert.equal(s1.stage, 1);
+  assert.equal(s1.mapId, 1);
+  assert.equal(s1.isMiniBossStage, false);
+  assert.equal(s1.isFinalBossStage, false);
+
+  const s5 = computeRankedStageParams(5);
+  assert.equal(s5.stage, 5);
+  assert.equal(s5.isMiniBossStage, true);
+  assert.equal(s5.isFinalBossStage, false);
+
+  const s10 = computeRankedStageParams(10);
+  assert.equal(s10.stage, 10);
+  assert.equal(s10.mapId, 8);
+  assert.equal(s10.isFinalBossStage, true);
+  assert.ok(s10.hpMult > s5.hpMult);
+});
+
+test('calculateRankedPointsAward and getRankTierFromRp assign points and tiers accurately', () => {
+  const rpPartial = calculateRankedPointsAward(4, false, 'Normal');
+  const rpClear = calculateRankedPointsAward(10, true, 'Nightmare');
+  assert.equal(rpPartial, 112);
+  assert.ok(rpClear > rpPartial * 4);
+
+  assert.equal(getRankTierFromRp(0), 'Bronze');
+  assert.equal(getRankTierFromRp(300), 'Silver');
+  assert.equal(getRankTierFromRp(750), 'Gold');
+  assert.equal(getRankTierFromRp(1350), 'Platinum');
+  assert.equal(getRankTierFromRp(2200), 'Diamond');
+  assert.equal(getRankTierFromRp(3400), 'Sovereign');
+});
+
+test('computeSoftAutoTargetYaw targets nearest enemy within front cone and ignores behind/far targets', () => {
+  const enemies = [
+    { x: 0, z: -8, dead: false }, // behind player facing +Z (yaw = 0)
+    { x: 2, z: 5, dead: false }, // in front cone
+    { x: 0, z: 25, dead: false }, // out of range
+  ];
+  const yaw = computeSoftAutoTargetYaw(0, 0, 0, enemies, 11.5);
+  assert.ok(yaw !== null);
+  assert.ok(Math.abs(yaw! - Math.atan2(2, 5)) < 0.001);
+
+  const noneBehind = computeSoftAutoTargetYaw(0, 0, 0, [{ x: 0, z: -6, dead: false }], 11.5);
+  assert.equal(noneBehind, null);
 });

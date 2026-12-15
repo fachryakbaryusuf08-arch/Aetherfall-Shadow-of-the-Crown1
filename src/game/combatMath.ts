@@ -1,4 +1,4 @@
-import type { ElementType, InventoryGearItem, InventorySortMode, Rarity } from '../types/game';
+import type { ClassType, Difficulty, ElementType, InventoryGearItem, InventorySortMode, RankTier, Rarity } from '../types/game';
 
 export interface CombatDamageInput {
   atk: number;
@@ -190,4 +190,115 @@ export function sortInventoryItems(
     if (Math.abs(pDiff) > 0.01) return pDiff;
     return b.obtainedAt - a.obtainedAt;
   });
+}
+
+export function computeUltimateChargeGain(
+  isCrit: boolean,
+  isSkill: boolean,
+  hitsCount = 1
+): number {
+  const base = isSkill ? 13 : 8;
+  const critBonus = isCrit ? 4 : 0;
+  const multiHit = Math.min(3, Math.max(1, hitsCount));
+  return Math.min(34, (base + critBonus) * (1 + (multiHit - 1) * 0.25));
+}
+
+export interface RankedStageParams {
+  stage: number;
+  mapId: number;
+  isMiniBossStage: boolean;
+  isFinalBossStage: boolean;
+  hpMult: number;
+  atkMult: number;
+  enemyCount: number;
+}
+
+const RANKED_STAGE_MAP_SEQUENCE = [1, 2, 3, 4, 5, 6, 7, 7, 8, 8];
+
+export function computeRankedStageParams(rawStage: number): RankedStageParams {
+  const stage = Math.max(1, Math.min(10, Math.round(rawStage)));
+  const mapId = RANKED_STAGE_MAP_SEQUENCE[stage - 1];
+  const isMiniBossStage = stage === 5;
+  const isFinalBossStage = stage === 10;
+  const hpMult = Number((1 + (stage - 1) * 0.26).toFixed(2));
+  const atkMult = Number((1 + (stage - 1) * 0.16).toFixed(2));
+  const enemyCount = isFinalBossStage ? 3 : isMiniBossStage ? 3 : Math.min(7, 3 + Math.floor(stage / 2));
+  return {
+    stage,
+    mapId,
+    isMiniBossStage,
+    isFinalBossStage,
+    hpMult,
+    atkMult,
+    enemyCount,
+  };
+}
+
+export function calculateRankedPointsAward(
+  stageCleared: number,
+  completedRun: boolean,
+  difficulty: Difficulty
+): number {
+  const safeStage = Math.max(0, Math.min(10, Math.round(stageCleared)));
+  if (safeStage === 0) return 10;
+  const diffMult = difficulty === 'Nightmare' ? 1.5 : difficulty === 'Hard' ? 1.25 : 1.0;
+  const base = safeStage * 28 + (safeStage >= 5 ? 35 : 0) + (completedRun ? 140 : 0);
+  return Math.round(base * diffMult);
+}
+
+export function getRankTierFromRp(rp: number): RankTier {
+  if (rp >= 3400) return 'Sovereign';
+  if (rp >= 2200) return 'Diamond';
+  if (rp >= 1350) return 'Platinum';
+  if (rp >= 750) return 'Gold';
+  if (rp >= 300) return 'Silver';
+  return 'Bronze';
+}
+
+export function normalizeAngleDelta(delta: number): number {
+  let d = delta;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+export function computeSoftAutoTargetYaw(
+  playerX: number,
+  playerZ: number,
+  currentYaw: number,
+  enemies: Array<{ x: number; z: number; dead?: boolean }>,
+  maxRange = 11.5,
+  maxAngleRad = Math.PI * 0.62
+): number | null {
+  let bestScore = Infinity;
+  let bestYaw: number | null = null;
+  for (const m of enemies) {
+    if (m.dead) continue;
+    const dx = m.x - playerX;
+    const dz = m.z - playerZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist > maxRange || dist < 0.05) continue;
+    const targetYaw = Math.atan2(dx, dz);
+    const angleDiff = Math.abs(normalizeAngleDelta(targetYaw - currentYaw));
+    if (angleDiff > maxAngleRad) continue;
+    const score = dist + angleDiff * 3.2;
+    if (score < bestScore) {
+      bestScore = score;
+      bestYaw = targetYaw;
+    }
+  }
+  return bestYaw;
+}
+
+export function getUltimateLabelForClass(cls: ClassType): string {
+  switch (cls) {
+    case 'Paladin':
+      return "Heaven's Judgment";
+    case 'Shadowblade':
+      return 'Phantom Execution';
+    case 'Arcanist':
+      return 'Astral Cataclysm';
+    case 'Cleric':
+      return 'Divine Sanctuary';
+  }
 }

@@ -2,9 +2,11 @@ import type {
   ClassType,
   Difficulty,
   ElementType,
+  GameModeType,
   GearSlot,
   InventoryGearItem,
   PlayerProfile,
+  RankTier,
   Rarity,
   SecondaryItemStats,
 } from '../types/game';
@@ -719,4 +721,79 @@ export function makeGearItemFromTemplate(t: GearTemplate, enhanceLevel = 0): Inv
     classRestriction: t.classRestriction,
     obtainedAt: Date.now(),
   };
+}
+
+export interface UltimateSkillDefinition {
+  name: string;
+  shortLabel: string;
+  element: ElementType;
+  description: string;
+  primaryColor: string;
+}
+
+export const ULTIMATE_SKILLS: Record<ClassType, UltimateSkillDefinition> = {
+  Paladin: {
+    name: "Heaven's Judgment",
+    shortLabel: 'ULTIMATE',
+    element: 'Light',
+    description: 'Menurunkan hujan pedang cahaya emas raksasa di area luas, memberi perisai & memulihkan HP tim.',
+    primaryColor: '#fde047',
+  },
+  Shadowblade: {
+    name: 'Phantom Execution',
+    shortLabel: 'ULTIMATE',
+    element: 'Lightning',
+    description: 'Rentetan tebasan bayangan kilat ungu-merah kritis beruntun dengan ledakan eksekusi.',
+    primaryColor: '#c084fc',
+  },
+  Arcanist: {
+    name: 'Astral Cataclysm',
+    shortLabel: 'ULTIMATE',
+    element: 'Fire',
+    description: 'Menjatuhkan meteor kosmik raksasa yang memicu gelombang kejut api dan energi astral.',
+    primaryColor: '#f97316',
+  },
+  Cleric: {
+    name: 'Divine Sanctuary',
+    shortLabel: 'ULTIMATE',
+    element: 'Light',
+    description: 'Menciptakan kubah suci bercahaya yang membakar musuh sekaligus memulihkan besar HP & MP tim.',
+    primaryColor: '#34d399',
+  },
+};
+
+export const RANK_TIERS: {
+  tier: RankTier;
+  minRp: number;
+  text: string;
+  border: string;
+  bg: string;
+  accentHex: string;
+}[] = [
+  { tier: 'Bronze', minRp: 0, text: 'text-amber-500', border: 'border-amber-700/60', bg: 'bg-amber-950/40', accentHex: '#b45309' },
+  { tier: 'Silver', minRp: 300, text: 'text-slate-200', border: 'border-slate-400/60', bg: 'bg-slate-800/60', accentHex: '#cbd5e1' },
+  { tier: 'Gold', minRp: 750, text: 'text-amber-300', border: 'border-amber-400/70', bg: 'bg-amber-950/60', accentHex: '#fbbf24' },
+  { tier: 'Platinum', minRp: 1350, text: 'text-cyan-300', border: 'border-cyan-400/70', bg: 'bg-cyan-950/55', accentHex: '#22d3ee' },
+  { tier: 'Diamond', minRp: 2200, text: 'text-sky-300', border: 'border-sky-400/75', bg: 'bg-sky-950/60', accentHex: '#60a5fa' },
+  { tier: 'Sovereign', minRp: 3400, text: 'text-rose-300', border: 'border-rose-400/80', bg: 'bg-rose-950/60', accentHex: '#fb7185' },
+];
+
+export function getRankTierMeta(tier: RankTier) {
+  return RANK_TIERS.find((t) => t.tier === tier) || RANK_TIERS[0];
+}
+
+export function getRecommendedGearScore(
+  mapId: number,
+  difficulty: Difficulty,
+  mode: GameModeType = 'normal',
+  rankedStage = 1
+): number {
+  const map = MAP_DEFINITIONS.find((m) => m.id === mapId) || MAP_DEFINITIONS[0];
+  const diffScale = difficulty === 'Nightmare' ? 1.55 : difficulty === 'Hard' ? 1.25 : 1.0;
+  if (mode === 'ranked') {
+    const stageBase = 480 + (Math.max(1, rankedStage) - 1) * 290;
+    return Math.round(stageBase * diffScale);
+  }
+  const baseGs = 380 + (map.recommendedLevel - 1) * 145;
+  return Math.round(baseGs * diffScale);
 }

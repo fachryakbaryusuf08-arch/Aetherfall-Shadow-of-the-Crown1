@@ -8,6 +8,23 @@ export type ElementType = 'Fire' | 'Ice' | 'Lightning' | 'Light';
 
 export type Difficulty = 'Normal' | 'Hard' | 'Nightmare';
 
+export type GameModeType = 'normal' | 'ranked';
+
+export type RankTier = 'Bronze' | 'Silver' | 'Gold' | 'Platinum' | 'Diamond' | 'Sovereign';
+
+export interface RankedLeaderboardEntry {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  active_title: string;
+  active_class: ClassType;
+  level: number;
+  gear_score: number;
+  ranked_rp: number;
+  ranked_tier: RankTier;
+  highest_stage: number;
+}
+
 export interface SecondaryItemStats {
   critRate?: number;      // e.g. 0.08 = +8%
   critDamage?: number;    // e.g. 0.25 = +25%
@@ -56,6 +73,9 @@ export interface PlayerMetaState {
   kills: number;
   bossKills: number;
   questsCleared: number;
+  rankedRp?: number;
+  rankedTier?: RankTier;
+  rankedHighestStage?: number;
   dailyQuests?: DailyQuestState;
 }
 

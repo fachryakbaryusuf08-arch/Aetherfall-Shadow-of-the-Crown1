@@ -30,36 +30,68 @@
   font-variant-numeric: tabular-nums;
 }
 
-.df-glass {
-  background: rgba(12, 14, 20, 0.78);
-  border: 1px solid rgba(200, 169, 110, 0.44);
+/* Ornate Dark-Fantasy Iron & Antique Gold Frame */
+.df-frame {
+  background: linear-gradient(180deg, rgba(24, 26, 34, 0.92) 0%, rgba(11, 13, 19, 0.94) 100%);
+  border: 1px solid rgba(200, 169, 110, 0.56);
   box-shadow:
-    inset 0 1px 0 rgba(255, 236, 192, 0.14),
-    0 10px 26px rgba(0, 0, 0, 0.56);
+    inset 0 1px 0 rgba(255, 236, 192, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.65),
+    0 10px 28px rgba(0, 0, 0, 0.62);
 }
 
-.df-glass-boss {
-  background: rgba(20, 10, 14, 0.84);
-  border: 1px solid rgba(200, 169, 110, 0.62);
+.df-frame-gold {
+  background: linear-gradient(180deg, #b88c42 0%, #865e23 48%, #5b3d14 100%);
+  border: 1.5px solid #f0d48f;
   box-shadow:
-    inset 0 1px 0 rgba(255, 210, 160, 0.16),
-    inset 0 0 18px rgba(185, 28, 28, 0.22),
-    0 12px 32px rgba(0, 0, 0, 0.68);
+    inset 0 1px 0 rgba(255, 245, 214, 0.45),
+    inset 0 -2px 6px rgba(32, 18, 4, 0.72),
+    0 8px 26px rgba(0, 0, 0, 0.72),
+    0 0 22px rgba(200, 169, 110, 0.25);
+}
+
+.df-glass {
+  background: rgba(12, 14, 20, 0.80);
+  border: 1px solid rgba(200, 169, 110, 0.48);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 192, 0.14),
+    0 10px 26px rgba(0, 0, 0, 0.58);
+}
+
+.df-glass-boss,
+.df-boss-bar-ornate {
+  background: linear-gradient(180deg, rgba(28, 12, 16, 0.90) 0%, rgba(14, 8, 12, 0.94) 100%);
+  border: 1px solid rgba(200, 169, 110, 0.68);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 214, 168, 0.18),
+    inset 0 0 22px rgba(185, 28, 28, 0.24),
+    0 12px 34px rgba(0, 0, 0, 0.72);
 }
 
 :root:not([data-software-gl="true"]) .df-glass,
-:root:not([data-software-gl="true"]) .df-glass-boss {
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+:root:not([data-software-gl="true"]) .df-glass-boss,
+:root:not([data-software-gl="true"]) .df-frame,
+:root:not([data-software-gl="true"]) .df-boss-bar-ornate {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 :root[data-software-gl="true"] .df-glass,
-:root[data-software-gl="true"] .df-glass-boss {
-  background: rgba(12, 14, 20, 0.90);
+:root[data-software-gl="true"] .df-glass-boss,
+:root[data-software-gl="true"] .df-frame,
+:root[data-software-gl="true"] .df-boss-bar-ornate {
+  background: rgba(12, 14, 20, 0.92);
 }
 
 .df-octa-frame {
   clip-path: polygon(28% 0%, 72% 0%, 100% 28%, 100% 72%, 72% 100%, 28% 100%, 0% 72%, 0% 28%);
+}
+
+/* Hide desktop keyboard badges strictly on touch/mobile devices */
+@media (hover: none), (pointer: coarse) {
+  .desktop-keybind {
+    display: none !important;
+  }
 }
 
 @keyframes floatDamage {
@@ -125,6 +157,21 @@
 
 .animate-low-hp-vignette {
   animation: lowHpVignette 1.35s ease-in-out infinite;
+}
+
+@keyframes ultReadyPulse {
+  0%, 100% {
+    box-shadow: 0 0 12px rgba(251, 191, 36, 0.55), inset 0 0 10px rgba(251, 191, 36, 0.35);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 26px rgba(251, 191, 36, 0.95), inset 0 0 16px rgba(254, 240, 138, 0.55);
+    transform: scale(1.05);
+  }
+}
+
+.animate-ult-ready {
+  animation: ultReadyPulse 1.35s ease-in-out infinite;
 }
 
 @keyframes skillReadyPulse {

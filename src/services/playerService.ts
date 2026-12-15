@@ -2,15 +2,19 @@ import { supabase } from '../lib/supabase';
 import {
   AVATAR_PRESETS,
   AVAILABLE_TITLES,
+  computePlayerCombatStats,
   makeGearItemFromTemplate,
   SHOP_GEAR_CATALOG,
 } from '../data/gameData';
+import { getRankTierFromRp } from '../game/combatMath';
 import type {
   ClassType,
   DailyQuestState,
   InventoryGearItem,
   PlayerMetaState,
   PlayerProfile,
+  RankTier,
+  RankedLeaderboardEntry,
   RedeemCodeRecord,
 } from '../types/game';
 
@@ -121,6 +125,9 @@ const DEFAULT_META: PlayerMetaState = {
   kills: 0,
   bossKills: 0,
   questsCleared: 0,
+  rankedRp: 0,
+  rankedTier: 'Bronze',
+  rankedHighestStage: 0,
   dailyQuests: createFreshDailyQuests(),
 };
 
@@ -161,6 +168,7 @@ function parseInventory(raw: unknown): { gearItems: InventoryGearItem[]; meta: P
   for (const entry of raw) {
     if (entry && typeof entry === 'object' && '__meta__' in entry) {
       const m = entry as Partial<PlayerMetaState>;
+      const rankedRp = typeof m.rankedRp === 'number' ? Math.max(0, m.rankedRp) : 0;
       meta = {
         crystals: typeof m.crystals === 'number' ? m.crystals : DEFAULT_META.crystals,
         healthPotions: typeof m.healthPotions === 'number' ? m.healthPotions : DEFAULT_META.healthPotions,
@@ -173,6 +181,9 @@ function parseInventory(raw: unknown): { gearItems: InventoryGearItem[]; meta: P
         kills: typeof m.kills === 'number' ? m.kills : 0,
         bossKills: typeof m.bossKills === 'number' ? m.bossKills : 0,
         questsCleared: typeof m.questsCleared === 'number' ? m.questsCleared : 0,
+        rankedRp,
+        rankedTier: (m.rankedTier || getRankTierFromRp(rankedRp)) as RankTier,
+        rankedHighestStage: typeof m.rankedHighestStage === 'number' ? Math.max(0, m.rankedHighestStage) : 0,
         dailyQuests: normalizeDailyQuests(m.dailyQuests),
       };
     } else if (entry && typeof entry === 'object' && 'uid' in entry && 'name' in entry) {
@@ -473,4 +484,133 @@ export async function redeemGiftCode(
   }
 
   return { updated, reward: record };
+}
+
+const RANKED_CURATED_HEROES: RankedLeaderboardEntry[] = [
+  {
+    username: 'seraphina_val',
+    display_name: 'Seraphina Val',
+    avatar_url: AVATAR_PRESETS[3].url,
+    active_title: 'Sovereign of Light',
+    active_class: 'Paladin',
+    level: 28,
+    gear_score: 4280,
+    ranked_rp: 3680,
+    ranked_tier: 'Sovereign',
+    highest_stage: 10,
+  },
+  {
+    username: 'kael_blade',
+    display_name: 'Kael Shadowblade',
+    avatar_url: AVATAR_PRESETS[1].url,
+    active_title: 'Crown Slayer',
+    active_class: 'Shadowblade',
+    level: 25,
+    gear_score: 3640,
+    ranked_rp: 2490,
+    ranked_tier: 'Diamond',
+    highest_stage: 10,
+  },
+  {
+    username: 'arkan_dps',
+    display_name: 'Arkan_DPS',
+    avatar_url: AVATAR_PRESETS[2].url,
+    active_title: 'Astral Magus',
+    active_class: 'Arcanist',
+    level: 22,
+    gear_score: 2950,
+    ranked_rp: 1580,
+    ranked_tier: 'Platinum',
+    highest_stage: 8,
+  },
+  {
+    username: 'healer_99',
+    display_name: 'Healer_99',
+    avatar_url: AVATAR_PRESETS[4]?.url || AVATAR_PRESETS[0].url,
+    active_title: 'Keeper of Sanctum',
+    active_class: 'Cleric',
+    level: 19,
+    gear_score: 2240,
+    ranked_rp: 890,
+    ranked_tier: 'Gold',
+    highest_stage: 6,
+  },
+  {
+    username: 'vanguard_01',
+    display_name: 'Vanguard_01',
+    avatar_url: AVATAR_PRESETS[0].url,
+    active_title: 'Bastion Sentinel',
+    active_class: 'Paladin',
+    level: 14,
+    gear_score: 1460,
+    ranked_rp: 420,
+    ranked_tier: 'Silver',
+    highest_stage: 4,
+  },
+];
+
+export async function fetchRankedLeaderboard(
+  currentProfile: PlayerProfile
+): Promise<RankedLeaderboardEntry[]> {
+  const byUsername = new Map<string, RankedLeaderboardEntry>();
+
+  try {
+    const { data } = await supabase
+      .from('aetherfall_players')
+      .select('username, display_name, avatar_url, active_title, active_class, level, equipped_weapon, equipped_armor, inventory')
+      .limit(50);
+
+    if (Array.isArray(data)) {
+      for (const row of data) {
+        const mapped = mapRowToProfile(row as Record<string, unknown>);
+        const stats = computePlayerCombatStats(mapped);
+        const rp = mapped.meta.rankedRp ?? 0;
+        byUsername.set(mapped.username, {
+          username: mapped.username,
+          display_name: mapped.display_name,
+          avatar_url: mapped.avatar_url,
+          active_title: mapped.active_title,
+          active_class: mapped.active_class,
+          level: mapped.level,
+          gear_score: stats.gearScore,
+          ranked_rp: rp,
+          ranked_tier: mapped.meta.rankedTier || getRankTierFromRp(rp),
+          highest_stage: mapped.meta.rankedHighestStage ?? 0,
+        });
+      }
+    }
+  } catch {
+    // Graceful fallback if offline or blocked
+  }
+
+  // Ensure live current player stats reflect local unsaved/just-saved changes
+  const myStats = computePlayerCombatStats(currentProfile);
+  const myRp = currentProfile.meta.rankedRp ?? 0;
+  byUsername.set(currentProfile.username, {
+    username: currentProfile.username,
+    display_name: currentProfile.display_name,
+    avatar_url: currentProfile.avatar_url,
+    active_title: currentProfile.active_title,
+    active_class: currentProfile.active_class,
+    level: currentProfile.level,
+    gear_score: myStats.gearScore,
+    ranked_rp: myRp,
+    ranked_tier: currentProfile.meta.rankedTier || getRankTierFromRp(myRp),
+    highest_stage: currentProfile.meta.rankedHighestStage ?? 0,
+  });
+
+  // Populate rival guardians when the player pool is small
+  if (byUsername.size < 8) {
+    for (const npc of RANKED_CURATED_HEROES) {
+      if (!byUsername.has(npc.username)) {
+        byUsername.set(npc.username, npc);
+      }
+    }
+  }
+
+  return Array.from(byUsername.values()).sort((a, b) => {
+    if (b.ranked_rp !== a.ranked_rp) return b.ranked_rp - a.ranked_rp;
+    if (b.highest_stage !== a.highest_stage) return b.highest_stage - a.highest_stage;
+    return b.gear_score - a.gear_score;
+  });
 }
