@@ -16,13 +16,16 @@ import {
   advanceComboStep,
   applyStunGaugeHit,
   calculateElementalHit,
+  clampRenderPixelRatio,
   computeRankedStageParams,
   computeSoftAutoTargetYaw,
   computeUltimateChargeGain,
   normalizeAngleDelta,
   shouldTriggerPhase2Enrage,
+  takeStaggeredSpawnBatch,
   type RankedStageParams,
 } from './combatMath';
+import { disposeObject3D, markSharedAsset } from './disposeUtils';
 import { buildBattleMapEnvironment, buildLobbyEnvironment, type AnimatedEnvHandle } from './maps';
 import {
   animateHeroRig,
@@ -134,6 +137,16 @@ export interface EngineCallbacks {
   onRankedStageClear?: (stageCleared: number) => void;
 }
 
+interface PooledVfxItem {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+}
+
+interface PooledProjectileItem {
+  group: THREE.Group;
+  auraMat: THREE.MeshBasicMaterial;
+}
+
 interface VfxMesh {
   mesh: THREE.Object3D;
   life: number;
@@ -144,11 +157,14 @@ interface VfxMesh {
   vy?: number;
   vz?: number;
   fadeMat?: THREE.Material;
+  poolKind?: 'dust' | 'spark' | 'ring';
+  poolItem?: PooledVfxItem;
 }
 
 interface EnemyProjectile {
   id: string;
   mesh: THREE.Group;
+  pooled?: PooledProjectileItem;
   x: number;
   y: number;
   z: number;
@@ -214,10 +230,43 @@ export class AetherfallEngine {
     }
   >();
   private monsterRigs = new Map<string, MonsterMeshRig>();
+  private monsterRigMeta = new Map<string, { kind: string; isBoss: boolean; isMiniBoss: boolean; isTrainingDummy: boolean }>();
+  private monsterRigPool = new Map<string, MonsterMeshRig[]>();
   private telegraphMeshes = new Map<string, THREE.Group>();
   private dropMeshes = new Map<string, THREE.Mesh>();
   private vfxList: VfxMesh[] = [];
   private enemyProjectiles: EnemyProjectile[] = [];
+  private dustPool: PooledVfxItem[] = [];
+  private sparkPool: PooledVfxItem[] = [];
+  private ringPool: PooledVfxItem[] = [];
+  private projectilePool: PooledProjectileItem[] = [];
+
+  private sharedDustGeo = markSharedAsset(new THREE.SphereGeometry(0.18, 6, 6));
+  private sharedSparkGeo = markSharedAsset(new THREE.OctahedronGeometry(0.11, 0));
+  private sharedRingGeo = markSharedAsset(new THREE.RingGeometry(0.4, 0.52, 32));
+  private sharedProjCoreGeo = markSharedAsset(new THREE.SphereGeometry(0.36, 10, 8));
+  private sharedProjAuraGeo = markSharedAsset(new THREE.OctahedronGeometry(0.58, 0));
+  private sharedProjCoreMat = markSharedAsset(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  private sharedGoldDropGeo = markSharedAsset(new THREE.CylinderGeometry(0.28, 0.28, 0.08, 12));
+  private sharedTicketDropGeo = markSharedAsset(new THREE.OctahedronGeometry(0.34, 0));
+  private sharedGoldDropMat = markSharedAsset(
+    new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.9,
+      metalness: 0.85,
+      roughness: 0.18,
+    })
+  );
+  private sharedTicketDropMat = markSharedAsset(
+    new THREE.MeshStandardMaterial({
+      color: 0xc084fc,
+      emissive: 0x9333ea,
+      emissiveIntensity: 0.9,
+      metalness: 0.85,
+      roughness: 0.18,
+    })
+  );
 
   private lockReticle: THREE.Group;
 
@@ -346,8 +395,8 @@ export class AetherfallEngine {
       this.composer.addPass(new OutputPass());
     }
 
-    this.shadowTex = createContactShadowTexture();
-    this.runicTelegraphTex = createRunicTelegraphTexture();
+    this.shadowTex = markSharedAsset(createContactShadowTexture());
+    this.runicTelegraphTex = markSharedAsset(createRunicTelegraphTexture());
 
     // Glowing Crimson Red Lock-On Target Indicator at enemy feet
     this.lockReticle = new THREE.Group();
@@ -401,19 +450,10 @@ export class AetherfallEngine {
 
   public applyGraphicsSettings(settings: GameSettings) {
     this.settings = settings;
-    if (this.isSoftwareGl) {
-      this.renderer.setPixelRatio(1);
-      this.renderer.shadowMap.enabled = false;
-    } else {
-      const qRatio =
-        settings.graphicsQuality === 'low'
-          ? 0.85
-          : settings.graphicsQuality === 'medium'
-          ? Math.min(window.devicePixelRatio, 1.35)
-          : Math.min(window.devicePixelRatio, 2);
-      this.renderer.setPixelRatio(qRatio);
-      this.renderer.shadowMap.enabled = settings.shadowsAndFog;
-    }
+    const qRatio = clampRenderPixelRatio(window.devicePixelRatio || 1, settings.graphicsQuality, this.isSoftwareGl);
+    this.renderer.setPixelRatio(qRatio);
+    this.composer?.setPixelRatio(qRatio);
+    this.renderer.shadowMap.enabled = this.isSoftwareGl ? false : settings.shadowsAndFog;
     if (this.mode === 'lobby') {
       this.scene.fog = settings.shadowsAndFog ? new THREE.FogExp2(0x111521, 0.015) : null;
     } else {
@@ -448,6 +488,7 @@ export class AetherfallEngine {
   private rebuildPlayerRig() {
     if (this.playerRig) {
       this.scene.remove(this.playerRig.root);
+      disposeObject3D(this.playerRig.root);
     }
     this.playerRig = createHeroCharacterRig(
       this.profile.active_class,
@@ -466,6 +507,7 @@ export class AetherfallEngine {
   private clearLobbyCompanions() {
     for (const rig of this.lobbyCompanionRigs) {
       this.scene.remove(rig.root);
+      disposeObject3D(rig.root);
     }
     this.lobbyCompanionRigs = [];
   }
@@ -503,7 +545,7 @@ export class AetherfallEngine {
     this.cinematicTimer = 0;
     this.ultimateCharge = 0;
     soundEngine.setBossOrchestra(false, false);
-    this.clearBattleEntities();
+    this.clearBattleEntities(true);
     if (this.envHandle) this.envHandle.dispose();
     this.envHandle = buildLobbyEnvironment(
       this.scene,
@@ -593,7 +635,7 @@ export class AetherfallEngine {
         dead: false,
       },
     ];
-    this.syncMonsterVisuals();
+    this.syncMonsterVisuals(Infinity);
     soundEngine.startBgm('lobby');
   }
 
@@ -631,7 +673,7 @@ export class AetherfallEngine {
     this.ultimateCharge = ultPreview ? 100 : 0;
 
     this.clearLobbyCompanions();
-    this.clearBattleEntities();
+    this.clearBattleEntities(true);
     if (this.envHandle) this.envHandle.dispose();
     this.envHandle = buildBattleMapEnvironment(
       this.scene,
@@ -706,7 +748,7 @@ export class AetherfallEngine {
     const mapChanged = this.mapId !== params.mapId || !this.envHandle || resetVitals;
     this.mapId = params.mapId;
 
-    this.clearBattleEntities();
+    this.clearBattleEntities(true);
     if (mapChanged) {
       if (this.envHandle) this.envHandle.dispose();
       this.envHandle = buildBattleMapEnvironment(
@@ -880,21 +922,87 @@ export class AetherfallEngine {
     }
 
     this.monsters = spawned;
-    this.syncMonsterVisuals();
+    this.syncMonsterVisuals(2);
     this.callbacks.onBroadcastMonsters(this.monsters);
   }
 
-  private clearBattleEntities() {
-    this.monsterRigs.forEach((r) => this.scene.remove(r.root));
+  private releaseVfx(v: VfxMesh, allowPool = true) {
+    this.scene.remove(v.mesh);
+    if (allowPool && v.poolKind && v.poolItem) {
+      if (v.poolKind === 'dust' && this.dustPool.length < 24) {
+        this.dustPool.push(v.poolItem);
+        return;
+      }
+      if (v.poolKind === 'spark' && this.sparkPool.length < 48) {
+        this.sparkPool.push(v.poolItem);
+        return;
+      }
+      if (v.poolKind === 'ring' && this.ringPool.length < 20) {
+        this.ringPool.push(v.poolItem);
+        return;
+      }
+    }
+    disposeObject3D(v.mesh);
+  }
+
+  private releaseEnemyProjectile(p: EnemyProjectile, allowPool = true) {
+    this.scene.remove(p.mesh);
+    if (allowPool && p.pooled && this.projectilePool.length < 24) {
+      this.projectilePool.push(p.pooled);
+      return;
+    }
+    disposeObject3D(p.mesh);
+  }
+
+  private clearVfxPools() {
+    for (const item of this.dustPool) disposeObject3D(item.mesh);
+    for (const item of this.sparkPool) disposeObject3D(item.mesh);
+    for (const item of this.ringPool) disposeObject3D(item.mesh);
+    for (const item of this.projectilePool) disposeObject3D(item.group);
+    this.dustPool = [];
+    this.sparkPool = [];
+    this.ringPool = [];
+    this.projectilePool = [];
+  }
+
+  private clearMonsterRigPool() {
+    for (const rigs of this.monsterRigPool.values()) {
+      for (const rig of rigs) {
+        disposeObject3D(rig.root);
+      }
+    }
+    this.monsterRigPool.clear();
+  }
+
+  private clearBattleEntities(purgePools = false) {
+    this.monsterRigs.forEach((r) => {
+      this.scene.remove(r.root);
+      disposeObject3D(r.root);
+    });
     this.monsterRigs.clear();
-    this.telegraphMeshes.forEach((m) => this.scene.remove(m));
+    this.monsterRigMeta.clear();
+    this.telegraphMeshes.forEach((m) => {
+      this.scene.remove(m);
+      disposeObject3D(m);
+    });
     this.telegraphMeshes.clear();
-    this.dropMeshes.forEach((m) => this.scene.remove(m));
+    this.dropMeshes.forEach((m) => {
+      this.scene.remove(m);
+      disposeObject3D(m);
+    });
     this.dropMeshes.clear();
-    this.vfxList.forEach((v) => this.scene.remove(v.mesh));
+    for (const v of this.vfxList) {
+      this.releaseVfx(v, !purgePools);
+    }
     this.vfxList = [];
-    this.enemyProjectiles.forEach((p) => this.scene.remove(p.mesh));
+    for (const p of this.enemyProjectiles) {
+      this.releaseEnemyProjectile(p, !purgePools);
+    }
     this.enemyProjectiles = [];
+    if (purgePools) {
+      this.clearMonsterRigPool();
+      this.clearVfxPools();
+    }
     this.monsters = [];
     this.drops = [];
     this.floatingDamages = [];
@@ -1030,7 +1138,7 @@ export class AetherfallEngine {
     }
 
     this.monsters = spawned;
-    this.syncMonsterVisuals();
+    this.syncMonsterVisuals(2);
     this.callbacks.onBroadcastMonsters(this.monsters);
   }
 
@@ -1046,7 +1154,10 @@ export class AetherfallEngine {
       const lobbyZ = 2.6;
 
       if (!existing || existing.classType !== rp.active_class) {
-        if (existing) this.scene.remove(existing.rig.root);
+        if (existing) {
+          this.scene.remove(existing.rig.root);
+          disposeObject3D(existing.rig.root);
+        }
         const rig = createHeroCharacterRig(rp.active_class, 'Rare', this.shadowTex, false);
         const sx = this.mode === 'lobby' ? lobbyX : rp.pos_x;
         const sz = this.mode === 'lobby' ? lobbyZ : rp.pos_z;
@@ -1083,6 +1194,7 @@ export class AetherfallEngine {
     for (const [uname, entry] of this.remoteRigs.entries()) {
       if (!activeSet.has(uname)) {
         this.scene.remove(entry.rig.root);
+        disposeObject3D(entry.rig.root);
         this.remoteRigs.delete(uname);
       }
     }
@@ -1117,7 +1229,7 @@ export class AetherfallEngine {
   public applyRemoteMonsters(monsters: MonsterRuntime[]) {
     if (this.isHost || this.mode !== 'battle') return;
     this.monsters = monsters;
-    this.syncMonsterVisuals();
+    this.syncMonsterVisuals(2);
   }
 
   public applyRemoteMonsterDamage(monsterId: string, damage: number, isCrit: boolean) {
@@ -1778,14 +1890,34 @@ export class AetherfallEngine {
   }
 
   private spawnRingVfx(x: number, z: number, radius: number, colorHex: number, life: number) {
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(radius * 0.4, radius * 0.52, 32),
-      new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.88, depthWrite: false })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(x, 0.12, z);
-    this.scene.add(ring);
-    this.vfxList.push({ mesh: ring, life, maxLife: life, growSpeed: 2.2 });
+    let poolItem = this.ringPool.pop();
+    if (!poolItem) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.sharedRingGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      poolItem = { mesh, mat };
+    } else {
+      poolItem.mat.color.setHex(colorHex);
+      poolItem.mat.opacity = 0.88;
+    }
+    poolItem.mesh.position.set(x, 0.12, z);
+    poolItem.mesh.scale.setScalar(radius);
+    this.scene.add(poolItem.mesh);
+    this.vfxList.push({
+      mesh: poolItem.mesh,
+      life,
+      maxLife: life,
+      growSpeed: 2.2 * radius,
+      fadeMat: poolItem.mat,
+      poolKind: 'ring',
+      poolItem,
+    });
   }
 
   // 3D Curved Luminous Slash Ribbon Mesh oriented along the combo swing plane (bloom-ready)
@@ -1922,17 +2054,34 @@ export class AetherfallEngine {
   }
 
   private spawnDustPuff(x: number, z: number) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: this.mapId === 3 ? 0xe0f2fe : 0xa8a29e,
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false,
+    let poolItem = this.dustPool.pop();
+    const colorHex = this.mapId === 3 ? 0xe0f2fe : 0xa8a29e;
+    if (!poolItem) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.sharedDustGeo, mat);
+      poolItem = { mesh, mat };
+    } else {
+      poolItem.mat.color.setHex(colorHex);
+      poolItem.mat.opacity = 0.36;
+    }
+    poolItem.mesh.position.set(x + (Math.random() - 0.5) * 0.3, 0.14, z + (Math.random() - 0.5) * 0.3);
+    poolItem.mesh.scale.set(1.2, 0.6, 1.2);
+    this.scene.add(poolItem.mesh);
+    this.vfxList.push({
+      mesh: poolItem.mesh,
+      life: 0.3,
+      maxLife: 0.3,
+      growSpeed: 1.4,
+      riseSpeed: 0.45,
+      fadeMat: poolItem.mat,
+      poolKind: 'dust',
+      poolItem,
     });
-    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 6), mat);
-    puff.position.set(x + (Math.random() - 0.5) * 0.3, 0.14, z + (Math.random() - 0.5) * 0.3);
-    puff.scale.set(1.2, 0.6, 1.2);
-    this.scene.add(puff);
-    this.vfxList.push({ mesh: puff, life: 0.3, maxLife: 0.3, growSpeed: 1.4, riseSpeed: 0.45, fadeMat: mat });
   }
 
   private spawnUltimateVfx(cls: ClassType, tx: number, tz: number) {
@@ -2005,25 +2154,35 @@ export class AetherfallEngine {
     for (let i = 0; i < cap; i++) {
       const angle = (i / cap) * Math.PI * 2 + Math.random() * 0.7;
       const spd = 4.2 + Math.random() * 4.8;
-      const mat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? colorHex : 0xfffbeb,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), mat);
-      spark.position.set(x, y, z);
-      spark.scale.set(0.6, 1.8, 0.6);
-      this.scene.add(spark);
+      const sparkHex = i % 2 === 0 ? colorHex : 0xfffbeb;
+      let poolItem = this.sparkPool.pop();
+      if (!poolItem) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: sparkHex,
+          transparent: true,
+          opacity: 0.95,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(this.sharedSparkGeo, mat);
+        poolItem = { mesh, mat };
+      } else {
+        poolItem.mat.color.setHex(sparkHex);
+        poolItem.mat.opacity = 0.95;
+      }
+      poolItem.mesh.position.set(x, y, z);
+      poolItem.mesh.scale.set(0.6, 1.8, 0.6);
+      this.scene.add(poolItem.mesh);
       this.vfxList.push({
-        mesh: spark,
+        mesh: poolItem.mesh,
         life: 0.24,
         maxLife: 0.24,
         vx: Math.cos(angle) * spd,
         vy: 1.8 + Math.random() * 3.2,
         vz: Math.sin(angle) * spd,
-        fadeMat: mat,
+        fadeMat: poolItem.mat,
+        poolKind: 'spark',
+        poolItem,
       });
     }
   }
@@ -2071,31 +2230,37 @@ export class AetherfallEngine {
     else if (kind === 'behemoth' || kind === 'demon' || kind === 'malakor') colorHex = 0xf97316;
     else if (kind === 'sentinel') colorHex = 0x67e8f9;
 
-    const projGroup = new THREE.Group();
-    const core = new THREE.Mesh(
-      new THREE.SphereGeometry(radius * 0.72, 10, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffffff })
-    );
-    const aura = new THREE.Mesh(
-      new THREE.OctahedronGeometry(radius * 1.15, 0),
-      new THREE.MeshBasicMaterial({
+    let pooled = this.projectilePool.pop();
+    if (!pooled) {
+      const auraMat = new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
         opacity: 0.88,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-      })
-    );
-    projGroup.add(core, aura);
+      });
+      const group = new THREE.Group();
+      const core = new THREE.Mesh(this.sharedProjCoreGeo, this.sharedProjCoreMat);
+      const aura = new THREE.Mesh(this.sharedProjAuraGeo, auraMat);
+      group.add(core, aura);
+      pooled = { group, auraMat };
+    } else {
+      pooled.auraMat.color.setHex(colorHex);
+      pooled.auraMat.opacity = 0.88;
+    }
+
+    pooled.group.scale.setScalar(radius / 0.5);
+    pooled.group.rotation.set(0, 0, 0);
     const spawnX = fromX + nx * (isBoss ? 1.8 : 0.9);
     const spawnZ = fromZ + nz * (isBoss ? 1.8 : 0.9);
     const spawnY = isBoss ? 1.65 : 1.25;
-    projGroup.position.set(spawnX, spawnY, spawnZ);
-    this.scene.add(projGroup);
+    pooled.group.position.set(spawnX, spawnY, spawnZ);
+    this.scene.add(pooled.group);
 
     this.enemyProjectiles.push({
       id: `ep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      mesh: projGroup,
+      mesh: pooled.group,
+      pooled,
       x: spawnX,
       y: spawnY,
       z: spawnZ,
@@ -2107,19 +2272,15 @@ export class AetherfallEngine {
     });
   }
 
-  private syncMonsterVisuals() {
+  private syncMonsterVisuals(maxSpawnThisFrame = 2) {
     const aliveIds = new Set<string>();
+    const missingMonsters: MonsterRuntime[] = [];
+
     for (const m of this.monsters) {
       if (m.dead) continue;
       aliveIds.add(m.id);
       if (!this.monsterRigs.has(m.id)) {
-        const rig = m.isTrainingDummy
-          ? createTrainingDummyRig(m.isBoss, this.shadowTex)
-          : createMonsterMeshRig(m.kind, m.isBoss, this.shadowTex, !this.isSoftwareGl, Boolean(m.isMiniBoss));
-        rig.root.position.set(m.x, 0, m.z);
-        rig.root.rotation.y = m.rotY;
-        this.scene.add(rig.root);
-        this.monsterRigs.set(m.id, rig);
+        missingMonsters.push(m);
       }
       if (m.telegraphTimer > 0) {
         if (!this.telegraphMeshes.has(m.id)) {
@@ -2173,6 +2334,7 @@ export class AetherfallEngine {
         const tm = this.telegraphMeshes.get(m.id);
         if (tm) {
           this.scene.remove(tm);
+          disposeObject3D(tm);
           this.telegraphMeshes.delete(m.id);
         }
       }
@@ -2181,13 +2343,58 @@ export class AetherfallEngine {
     for (const [id, rig] of this.monsterRigs.entries()) {
       if (!aliveIds.has(id)) {
         this.scene.remove(rig.root);
+        const meta = this.monsterRigMeta.get(id);
+        this.monsterRigMeta.delete(id);
+        if (meta && !meta.isBoss && !meta.isTrainingDummy) {
+          const poolKey = `${meta.kind}:${meta.isMiniBoss ? 1 : 0}`;
+          const list = this.monsterRigPool.get(poolKey) || [];
+          if (list.length < 6) {
+            rig.body.position.set(0, 0, 0);
+            rig.body.rotation.set(0, 0, 0);
+            rig.leftLimb.rotation.set(0, 0, 0);
+            rig.rightLimb.rotation.set(0, 0, 0);
+            list.push(rig);
+            this.monsterRigPool.set(poolKey, list);
+          } else {
+            disposeObject3D(rig.root);
+          }
+        } else {
+          disposeObject3D(rig.root);
+        }
         this.monsterRigs.delete(id);
       }
     }
     for (const [id, tm] of this.telegraphMeshes.entries()) {
       if (!aliveIds.has(id)) {
         this.scene.remove(tm);
+        disposeObject3D(tm);
         this.telegraphMeshes.delete(id);
+      }
+    }
+
+    if (missingMonsters.length > 0) {
+      const toSpawn = takeStaggeredSpawnBatch(missingMonsters, maxSpawnThisFrame);
+      for (const m of toSpawn) {
+        let rig: MonsterMeshRig | undefined;
+        const poolKey = `${m.kind}:${m.isMiniBoss ? 1 : 0}`;
+        if (!m.isBoss && !m.isTrainingDummy) {
+          rig = this.monsterRigPool.get(poolKey)?.pop();
+        }
+        if (!rig) {
+          rig = m.isTrainingDummy
+            ? createTrainingDummyRig(m.isBoss, this.shadowTex)
+            : createMonsterMeshRig(m.kind, m.isBoss, this.shadowTex, !this.isSoftwareGl, Boolean(m.isMiniBoss));
+        }
+        rig.root.position.set(m.x, 0, m.z);
+        rig.root.rotation.y = m.rotY;
+        this.scene.add(rig.root);
+        this.monsterRigs.set(m.id, rig);
+        this.monsterRigMeta.set(m.id, {
+          kind: m.kind,
+          isBoss: m.isBoss,
+          isMiniBoss: Boolean(m.isMiniBoss),
+          isTrainingDummy: Boolean(m.isTrainingDummy),
+        });
       }
     }
   }
@@ -2197,16 +2404,8 @@ export class AetherfallEngine {
     for (const d of this.drops) {
       active.add(d.id);
       if (!this.dropMeshes.has(d.id)) {
-        const geo = d.type === 'gold'
-          ? new THREE.CylinderGeometry(0.28, 0.28, 0.08, 12)
-          : new THREE.OctahedronGeometry(0.34, 0);
-        const mat = new THREE.MeshStandardMaterial({
-          color: d.type === 'gold' ? 0xfbbf24 : 0xc084fc,
-          emissive: d.type === 'gold' ? 0xd97706 : 0x9333ea,
-          emissiveIntensity: 0.9,
-          metalness: 0.85,
-          roughness: 0.18,
-        });
+        const geo = d.type === 'gold' ? this.sharedGoldDropGeo : this.sharedTicketDropGeo;
+        const mat = d.type === 'gold' ? this.sharedGoldDropMat : this.sharedTicketDropMat;
         const mesh = new THREE.Mesh(geo, mat);
         if (d.type === 'gold') mesh.rotation.x = Math.PI / 2;
         mesh.position.set(d.x, 0.45, d.z);
@@ -2217,6 +2416,7 @@ export class AetherfallEngine {
     for (const [id, mesh] of this.dropMeshes.entries()) {
       if (!active.has(id)) {
         this.scene.remove(mesh);
+        disposeObject3D(mesh);
         this.dropMeshes.delete(id);
       }
     }
@@ -2485,7 +2685,7 @@ export class AetherfallEngine {
           v.fadeMat.opacity = Math.max(0, (v.life / v.maxLife) * 0.85);
         }
         if (v.life <= 0) {
-          this.scene.remove(v.mesh);
+          this.releaseVfx(v, true);
           this.vfxList.splice(i, 1);
         }
       }
@@ -2769,7 +2969,7 @@ export class AetherfallEngine {
         v.fadeMat.opacity = Math.max(0, (v.life / v.maxLife) * 0.85);
       }
       if (v.life <= 0) {
-        this.scene.remove(v.mesh);
+        this.releaseVfx(v, true);
         this.vfxList.splice(i, 1);
       }
     }
@@ -2917,7 +3117,7 @@ export class AetherfallEngine {
         }
       }
       if (destroyed) {
-        this.scene.remove(p.mesh);
+        this.releaseEnemyProjectile(p, true);
         this.enemyProjectiles.splice(i, 1);
       }
     }
@@ -3196,8 +3396,8 @@ export class AetherfallEngine {
         this.hostMonsterSyncTimer = 0;
         this.callbacks.onBroadcastMonsters(this.monsters);
       }
-      this.syncMonsterVisuals();
     }
+    this.syncMonsterVisuals(2);
 
     const locked = this.monsters.find((m) => m.id === this.lockedMonsterId && !m.dead);
     if (locked) {
@@ -3488,11 +3688,34 @@ export class AetherfallEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.unbindEvents();
+    if (this.playerRig) {
+      this.scene.remove(this.playerRig.root);
+      disposeObject3D(this.playerRig.root);
+      this.playerRig = null;
+    }
+    for (const remote of this.remoteRigs.values()) {
+      this.scene.remove(remote.rig.root);
+      disposeObject3D(remote.rig.root);
+    }
+    this.remoteRigs.clear();
+    this.scene.remove(this.lockReticle);
+    disposeObject3D(this.lockReticle);
     this.clearLobbyCompanions();
-    this.clearBattleEntities();
+    this.clearBattleEntities(true);
     if (this.envHandle) this.envHandle.dispose();
     this.shadowTex.dispose();
     this.runicTelegraphTex.dispose();
+    this.sharedDustGeo.dispose();
+    this.sharedSparkGeo.dispose();
+    this.sharedRingGeo.dispose();
+    this.sharedProjCoreGeo.dispose();
+    this.sharedProjAuraGeo.dispose();
+    this.sharedProjCoreMat.dispose();
+    this.sharedGoldDropGeo.dispose();
+    this.sharedTicketDropGeo.dispose();
+    this.sharedGoldDropMat.dispose();
+    this.sharedTicketDropMat.dispose();
+    this.scene.environment?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {

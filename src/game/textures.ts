@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { markSharedAsset } from './disposeUtils';
 
 export interface PbrTextureSet {
   map: THREE.CanvasTexture;
@@ -611,7 +612,7 @@ export function getSoftGlowParticleTexture(): THREE.CanvasTexture {
   grad.addColorStop(1, 'rgba(255,180,90,0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
+  const tex = markSharedAsset(new THREE.CanvasTexture(canvas));
   tex.colorSpace = THREE.SRGBColorSpace;
   cachedGlowParticleTex = tex;
   return tex;

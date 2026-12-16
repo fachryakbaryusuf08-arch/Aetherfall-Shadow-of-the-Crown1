@@ -232,12 +232,12 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
   const aura = CHEST_AURA_STYLE[highestRarity];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="flex max-h-[88vh] w-full max-w-5xl flex-col rounded-xl border border-purple-500/40 bg-[#0d101b] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
-          <div className="flex items-center gap-4">
-            <h2 className="font-display text-lg font-bold text-purple-300">Altar Mystic Gacha</h2>
-            <div className="flex items-center gap-3 text-xs font-mono-num">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-2 sm:p-4">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-xl border border-purple-500/40 bg-[#0d101b] shadow-xl">
+        <div className="flex items-center justify-between border-b border-stone-800 px-3.5 py-2 sm:px-5 sm:py-3">
+          <div className="flex items-center gap-3 sm:gap-4">
+            <h2 className="font-display text-sm sm:text-lg font-bold text-purple-300">Altar Mystic Gacha</h2>
+            <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono-num">
               <span className="text-purple-300">{profile.summon_tickets} Summon Ticket</span>
               <span className="text-stone-600">·</span>
               <span className="text-amber-300">{profile.gold.toLocaleString()} Gold</span>
@@ -246,13 +246,13 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white"
+            className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4 sm:h-5 sm:w-5" />
           </button>
         </div>
 
-        <div className="grid grid-cols-12 gap-5 overflow-y-auto p-5">
+        <div className="grid grid-cols-12 gap-3 sm:gap-5 overflow-y-auto p-3 sm:p-5">
           {/* Left Banner Controls */}
           <div className="col-span-5 space-y-4">
             <div className="flex gap-1.5 rounded-lg bg-[#141928] p-1">
@@ -405,23 +405,24 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
 
       {/* Cinematic Mystic Chest Summon Overlay */}
       {phase !== 'idle' && (
-        <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-[#05060b]/95 p-5 overflow-hidden">
-          {/* Ambient radial glow matching highest rarity */}
-          <div
-            className="pointer-events-none absolute inset-0 transition-opacity duration-300"
-            style={{
-              background: `radial-gradient(circle at center, ${aura.glowRgba.replace(/0\.\d+/, phase === 'burst' ? '0.65' : '0.26')}, transparent 62%)`,
-            }}
-          />
+        <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-[#05060b] p-2 sm:p-4 overflow-y-auto">
+          {/* Lightweight ambient radial tint (no heavy blur filter) */}
+          {phase !== 'cards' && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: `radial-gradient(circle at center, ${aura.glowRgba.replace(/0\.\d+/, phase === 'burst' ? '0.52' : '0.22')}, transparent 60%)`,
+              }}
+            />
+          )}
 
           {/* Phase 1 & 2: Ancient Stone Chest Anticipation & Explosion Burst */}
           {(phase === 'chest' || phase === 'burst') && (
             <div className="relative flex flex-col items-center justify-center">
-              {/* Legendary lightning arcs */}
               {highestRarity === 'Legendary' && (
                 <svg
                   viewBox="0 0 320 260"
-                  className="pointer-events-none absolute -inset-24 h-80 w-96 animate-lightning-flash"
+                  className="pointer-events-none absolute -inset-16 sm:-inset-24 h-64 w-72 sm:h-80 sm:w-96 animate-lightning-flash"
                 >
                   <path d="M55 25 L88 82 L68 90 L110 150" stroke="#fde047" strokeWidth="3.5" fill="none" strokeLinecap="round" />
                   <path d="M265 20 L225 78 L246 86 L206 146" stroke="#fbbf24" strokeWidth="3.5" fill="none" strokeLinecap="round" />
@@ -429,34 +430,27 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
                 </svg>
               )}
 
-              {/* Rising light motes around chest */}
               <div className="pointer-events-none absolute inset-0">
-                {Array.from({ length: 14 }).map((_, idx) => (
+                {Array.from({ length: 8 }).map((_, idx) => (
                   <span
                     key={idx}
                     style={{
-                      left: `${12 + ((idx * 37) % 76)}%`,
+                      left: `${16 + ((idx * 37) % 68)}%`,
                       bottom: `${18 + ((idx * 19) % 40)}%`,
-                      animationDelay: `${(idx % 6) * 0.16}s`,
+                      animationDelay: `${(idx % 4) * 0.2}s`,
                     }}
-                    className={`absolute h-2 w-2 rounded-full ${aura.particleBg} animate-mystic-particle shadow-[0_0_12px_currentColor]`}
+                    className={`absolute h-1.5 w-1.5 rounded-full ${aura.particleBg} animate-mystic-particle`}
                   />
                 ))}
               </div>
 
-              {/* Ancient Carved Stone Chest SVG */}
               <button
                 type="button"
                 onClick={() => phase === 'chest' && triggerChestBurst(highestRarity)}
                 className={`relative cursor-pointer focus:outline-none ${phase === 'chest' ? 'animate-chest-shake' : 'scale-110 transition-transform duration-300'}`}
                 title="Klik untuk langsung membuka peti"
               >
-                <div
-                  className="pointer-events-none absolute -inset-6 rounded-full blur-2xl"
-                  style={{ background: aura.glowRgba, opacity: phase === 'burst' ? 0.95 : 0.45 }}
-                />
-
-                <svg viewBox="0 0 220 180" className="relative h-48 w-60 drop-shadow-[0_18px_35px_rgba(0,0,0,0.9)]">
+                <svg viewBox="0 0 220 180" className="relative h-36 w-44 sm:h-48 sm:w-60">
                   <defs>
                     <linearGradient id="stoneBody" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#3b4254" />
@@ -469,15 +463,11 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
                     </linearGradient>
                   </defs>
 
-                  {/* Base carved stone box */}
                   <path d="M28 84 L192 84 L184 156 Q182 166 172 166 L48 166 Q38 166 36 156 Z" fill="url(#stoneBody)" stroke="#64748b" strokeWidth="2.5" />
-                  {/* Carved runes on stone */}
                   <path d="M56 112 L68 112 M62 104 L62 138 M152 112 L164 112 M158 104 L158 138" stroke={aura.seamColor} strokeWidth="2.2" opacity="0.65" />
-                  {/* Metal reinforcing straps */}
                   <rect x="44" y="84" width="12" height="82" rx="2" fill="url(#goldTrim)" opacity="0.85" />
                   <rect x="164" y="84" width="12" height="82" rx="2" fill="url(#goldTrim)" opacity="0.85" />
 
-                  {/* Glowing light beam bursting from lid seam */}
                   <ellipse
                     cx="110"
                     cy="84"
@@ -487,7 +477,6 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
                     opacity={phase === 'burst' ? 1 : 0.9}
                   />
 
-                  {/* Chest Lid (raises on burst) */}
                   <g transform={phase === 'burst' ? 'translate(0,-34) rotate(-14 40 80)' : 'translate(0,0)'}>
                     <path
                       d="M24 82 C26 40, 56 26, 110 26 C164 26, 194 40, 196 82 Z"
@@ -499,61 +488,59 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
                     <path d="M96 32 L124 32 L118 82 L102 82 Z" fill="url(#goldTrim)" />
                   </g>
 
-                  {/* Center Mystic Lock Crest */}
                   <circle cx="110" cy="92" r="15" fill="#0f172a" stroke="url(#goldTrim)" strokeWidth="3.5" />
                   <polygon points="110,82 118,92 110,102 102,92" fill={aura.seamColor} />
                 </svg>
               </button>
 
-              {/* Flash burst */}
               {phase === 'burst' && (
                 <div
                   className="pointer-events-none fixed inset-0 z-[65]"
-                  style={{ background: `radial-gradient(circle, ${aura.seamColor} 0%, transparent 72%)`, opacity: 0.75 }}
+                  style={{ background: `radial-gradient(circle, ${aura.seamColor} 0%, transparent 72%)`, opacity: 0.7 }}
                 />
               )}
 
-              <div className="mt-4 text-center">
-                <div className={`font-display text-lg font-extrabold tracking-wide ${aura.badgeText}`}>
+              <div className="mt-2 sm:mt-4 text-center">
+                <div className={`font-display text-base sm:text-lg font-extrabold tracking-wide ${aura.badgeText}`}>
                   {phase === 'burst' ? 'Peti Mistis Terbuka!' : aura.label}
                 </div>
-                <p className="mt-1 text-xs text-stone-300">
+                <p className="mt-0.5 text-[11px] sm:text-xs text-stone-300">
                   {phase === 'chest' ? 'Klik peti untuk membuka seketika...' : 'Memanggil relik takdir...'}
                 </p>
               </div>
             </div>
           )}
 
-          {/* Phase 3: Sequential Card Reveal */}
+          {/* Phase 3: Compact 5x2 Sequential Card Reveal (Fits Mobile Landscape Without Clipping) */}
           {phase === 'cards' && (
-            <div className="relative z-10 flex w-full max-w-5xl flex-col items-center">
-              <div className="mb-4 flex w-full items-center justify-between px-2">
-                <div>
-                  <h3 className="font-display text-xl font-extrabold text-amber-300">
+            <div className="relative z-10 my-auto flex w-full max-w-4xl flex-col items-center">
+              <div className="mb-1.5 sm:mb-2.5 flex w-full items-center justify-between gap-2 px-1">
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm sm:text-lg font-extrabold leading-tight text-amber-300">
                     Hasil Summon Mystic ({results.length}x)
                   </h3>
-                  <p className="text-xs text-stone-300">
+                  <p className="truncate text-[10px] sm:text-xs leading-tight text-stone-300">
                     {allRevealed
-                      ? 'Seluruh kartu telah terbuka dan masuk ke tas Anda.'
-                      : 'Klik kartu satu per satu untuk membuka, atau tekan Buka Semua.'}
+                      ? 'Semua item telah masuk ke inventaris Anda.'
+                      : 'Klik kartu untuk membuka, atau tekan Buka Semua.'}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                   {!allRevealed && (
                     <button
                       type="button"
                       onClick={revealAllCards}
-                      className="flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-stone-950 shadow-lg hover:bg-amber-400"
+                      className="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-bold text-stone-950 hover:bg-amber-400"
                     >
-                      <Eye className="h-4 w-4" />
-                      Lewati / Buka Semua
+                      <Eye className="h-3.5 w-3.5" />
+                      Buka Semua
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => setPhase('idle')}
-                    className="rounded-xl border border-stone-600 bg-stone-900 px-4 py-2 text-xs font-semibold text-stone-200 hover:bg-stone-800"
+                    className="rounded-lg border border-stone-600 bg-stone-900 px-2.5 py-1 sm:px-3.5 sm:py-1.5 text-[11px] sm:text-xs font-semibold text-stone-200 hover:bg-stone-800"
                   >
                     {allRevealed ? 'Selesai' : 'Tutup'}
                   </button>
@@ -561,11 +548,11 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
               </div>
 
               <div
-                className={`grid w-full gap-3 ${
-                  results.length === 1 ? 'max-w-xs grid-cols-1' : 'grid-cols-2 sm:grid-cols-5'
+                className={`grid w-full gap-1.5 sm:gap-2.5 ${
+                  results.length === 1 ? 'max-w-[210px] grid-cols-1' : 'grid-cols-2 min-[460px]:grid-cols-5'
                 }`}
               >
-                {results.map(({ item, isNew }, idx) => {
+                {results.map(({ item, isNew }) => {
                   const opened = revealedIds.has(item.uid);
                   const rc = RARITY_COLORS[item.rarity];
                   const isHighRarity = item.rarity === 'Epic' || item.rarity === 'Legendary';
@@ -576,20 +563,23 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
                         key={item.uid}
                         type="button"
                         onClick={() => revealCard(item.uid, item.rarity)}
-                        style={{ animationDelay: `${idx * 45}ms` }}
-                        className={`group relative flex min-h-[165px] flex-col items-center justify-center rounded-xl border-2 p-3 transition hover:-translate-y-1 ${
+                        className={`group relative flex min-h-[88px] sm:min-h-[120px] flex-col items-center justify-center rounded-lg sm:rounded-xl border-2 p-1.5 sm:p-2.5 transition-transform hover:-translate-y-0.5 ${
                           item.rarity === 'Legendary'
-                            ? 'border-amber-400/90 bg-[#1c1507] shadow-[0_0_24px_rgba(251,191,36,0.45)]'
+                            ? 'border-amber-400 bg-[#1c1507]'
                             : item.rarity === 'Epic'
-                            ? 'border-purple-400/80 bg-[#170f24] shadow-[0_0_18px_rgba(192,132,252,0.35)]'
+                            ? 'border-purple-400 bg-[#170f24]'
                             : item.rarity === 'Rare'
-                            ? 'border-sky-400/60 bg-[#0c1828]'
+                            ? 'border-sky-400/75 bg-[#0c1828]'
                             : 'border-stone-600 bg-[#121620]'
                         }`}
                       >
-                        <Sparkles className={`h-7 w-7 mb-2 transition group-hover:scale-110 ${rc.text}`} />
-                        <span className={`font-display text-xs font-bold ${rc.text}`}>{item.rarity}</span>
-                        <span className="mt-1 text-[11px] text-stone-400">Klik untuk Buka</span>
+                        <Sparkles className={`mb-1 h-4 w-4 sm:h-6 sm:w-6 transition-transform group-hover:scale-110 ${rc.text}`} />
+                        <span className={`font-display text-[10px] sm:text-xs font-bold leading-tight ${rc.text}`}>
+                          {item.rarity}
+                        </span>
+                        <span className="mt-0.5 text-[9px] sm:text-[10px] leading-tight text-stone-400">
+                          Klik Buka
+                        </span>
                       </button>
                     );
                   }
@@ -597,48 +587,48 @@ export function GachaModal({ profile, onUpdateProfile, onClose }: GachaModalProp
                   return (
                     <div
                       key={item.uid}
-                      className={`animate-card-reveal relative flex min-h-[165px] flex-col justify-between rounded-xl border-2 p-3 ${rc.border} ${rc.bg} ${
+                      className={`animate-card-reveal relative flex min-h-[88px] sm:min-h-[120px] flex-col justify-between rounded-lg sm:rounded-xl border-2 p-1.5 sm:p-2.5 ${rc.border} ${rc.bg} ${
                         item.rarity === 'Legendary'
-                          ? 'ring-2 ring-amber-300/75 shadow-[0_0_28px_rgba(251,191,36,0.5)]'
+                          ? 'border-amber-300'
                           : item.rarity === 'Epic'
-                          ? 'ring-1 ring-purple-400/70 shadow-[0_0_20px_rgba(168,85,247,0.4)]'
+                          ? 'border-purple-400'
                           : ''
                       }`}
                     >
                       {isHighRarity && (
-                        <div className="pointer-events-none absolute -top-2 -right-2 rounded-full bg-[#090c14] p-1 border border-amber-400/60">
-                          <Zap className={`h-3.5 w-3.5 ${item.rarity === 'Legendary' ? 'text-amber-300' : 'text-purple-300'}`} />
+                        <div className="pointer-events-none absolute -top-1.5 -right-1.5 rounded-full border border-amber-400/70 bg-[#090c14] p-0.5">
+                          <Zap className={`h-2.5 w-2.5 sm:h-3 sm:w-3 ${item.rarity === 'Legendary' ? 'text-amber-300' : 'text-purple-300'}`} />
                         </div>
                       )}
 
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex items-center justify-between gap-1">
-                          <span className={`text-[11px] font-extrabold uppercase ${rc.text}`}>
+                          <span className={`truncate text-[9px] sm:text-[11px] font-extrabold uppercase ${rc.text}`}>
                             {item.rarity}
                           </span>
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
+                            className={`shrink-0 rounded px-1 py-0.5 text-[8px] sm:text-[9px] font-extrabold uppercase ${
                               isNew
                                 ? 'border border-emerald-400/50 bg-emerald-500/25 text-emerald-200'
                                 : 'bg-stone-900/90 text-stone-400'
                             }`}
                           >
-                            {isNew ? 'NEW!' : 'DUPLICATE'}
+                            {isNew ? 'NEW!' : 'DUPE'}
                           </span>
                         </div>
-                        <div className="mt-1.5 text-sm font-bold leading-snug text-white">
+                        <div className="mt-0.5 sm:mt-1 line-clamp-2 text-[10px] sm:text-xs font-bold leading-tight text-white">
                           {item.name}
                         </div>
-                        <div className="mt-0.5 text-[10px] uppercase tracking-wide text-stone-400">
-                          Tier {item.tier} · {item.slot}
+                        <div className="mt-0.5 truncate text-[8px] sm:text-[10px] uppercase tracking-tight text-stone-400">
+                          T{item.tier} · {item.slot}
                         </div>
                       </div>
 
-                      <div className="mt-2 border-t border-white/10 pt-2">
-                        <div className="text-[11px] font-mono-num text-stone-200">
+                      <div className="mt-1 border-t border-white/10 pt-1">
+                        <div className="truncate text-[9px] sm:text-[10px] font-mono-num leading-tight text-stone-200">
                           ATK +{item.baseAtk} · DEF +{item.baseDef}
                         </div>
-                        <div className="text-[11px] font-mono-num text-emerald-300">
+                        <div className="truncate text-[9px] sm:text-[10px] font-mono-num leading-tight text-emerald-300">
                           HP +{item.baseHp}
                         </div>
                       </div>

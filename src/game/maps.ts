@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MAP_DEFINITIONS } from '../data/gameData';
+import { disposeObject3D } from './disposeUtils';
 import { createPbrTextureSet, getSoftGlowParticleTexture } from './textures';
 
 export interface ObstacleCollider {
@@ -565,6 +566,7 @@ export function buildLobbyEnvironment(
     },
     dispose: () => {
       scene.remove(envGroup);
+      disposeObject3D(envGroup);
     },
   };
 }
@@ -1064,6 +1066,7 @@ export function buildBattleMapEnvironment(
     },
     dispose: () => {
       scene.remove(envGroup);
+      disposeObject3D(envGroup);
     },
   };
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CLASS_DEFINITIONS, RARITY_COLORS } from '../data/gameData';
+import { markSharedAsset } from './disposeUtils';
 import { createCrownEmblemTexture, createPbrTextureSet, getSoftGlowParticleTexture } from './textures';
 import type { ClassType, Rarity } from '../types/game';
 
@@ -39,24 +40,32 @@ let cachedStoneTex: ReturnType<typeof createPbrTextureSet> | null = null;
 let cachedLavaArmorTex: ReturnType<typeof createPbrTextureSet> | null = null;
 let cachedCrownTex: THREE.CanvasTexture | null = null;
 
+function markPbrShared(set: ReturnType<typeof createPbrTextureSet>) {
+  markSharedAsset(set.map);
+  markSharedAsset(set.bumpMap);
+  markSharedAsset(set.roughnessMap);
+  if (set.emissiveMap) markSharedAsset(set.emissiveMap);
+  return set;
+}
+
 function getSharedMaterialTextures() {
   if (!cachedMetalTex) {
-    cachedMetalTex = createPbrTextureSet('#8b95a5', '#d1d5db', 'metal', 4, 2);
+    cachedMetalTex = markPbrShared(createPbrTextureSet('#8b95a5', '#d1d5db', 'metal', 4, 2));
   }
   if (!cachedClothTex) {
-    cachedClothTex = createPbrTextureSet('#334155', '#1e293b', 'cloth', 4, 2);
+    cachedClothTex = markPbrShared(createPbrTextureSet('#334155', '#1e293b', 'cloth', 4, 2));
   }
   if (!cachedBarkTex) {
-    cachedBarkTex = createPbrTextureSet('#4a3525', '#2b1d12', 'bark', 4, 2);
+    cachedBarkTex = markPbrShared(createPbrTextureSet('#4a3525', '#2b1d12', 'bark', 4, 2));
   }
   if (!cachedStoneTex) {
-    cachedStoneTex = createPbrTextureSet('#475569', '#1e293b', 'cobble', 4, 2);
+    cachedStoneTex = markPbrShared(createPbrTextureSet('#475569', '#1e293b', 'cobble', 4, 2));
   }
   if (!cachedLavaArmorTex) {
-    cachedLavaArmorTex = createPbrTextureSet('#101118', '#ef4444', 'lavaArmor', 4, 2);
+    cachedLavaArmorTex = markPbrShared(createPbrTextureSet('#101118', '#ef4444', 'lavaArmor', 4, 2));
   }
   if (!cachedCrownTex) {
-    cachedCrownTex = createCrownEmblemTexture();
+    cachedCrownTex = markSharedAsset(createCrownEmblemTexture());
   }
   return {
     metal: cachedMetalTex,
@@ -66,6 +75,27 @@ function getSharedMaterialTextures() {
     lavaArmor: cachedLavaArmorTex,
     crownTex: cachedCrownTex,
   };
+}
+
+const sharedGeoCache = new Map<string, THREE.BufferGeometry>();
+const sharedMatCache = new Map<string, THREE.Material>();
+
+function getCachedGeo<T extends THREE.BufferGeometry>(key: string, factory: () => T): T {
+  let geo = sharedGeoCache.get(key) as T | undefined;
+  if (!geo) {
+    geo = markSharedAsset(factory());
+    sharedGeoCache.set(key, geo);
+  }
+  return geo;
+}
+
+function getCachedMat<T extends THREE.Material>(key: string, factory: () => T): T {
+  let mat = sharedMatCache.get(key) as T | undefined;
+  if (!mat) {
+    mat = markSharedAsset(factory());
+    sharedMatCache.set(key, mat);
+  }
+  return mat;
 }
 
 function createSculptedSwordGeometry(length: number, width: number): THREE.ExtrudeGeometry {
@@ -1183,10 +1213,11 @@ export function createMonsterMeshRig(
   }
 
   const scale = isBoss ? 2.35 : isMiniBoss ? 1.55 : 1.0;
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.7 * scale, 1.7 * scale),
+  const shadowGeo = getCachedGeo(`m_shadow_plane:${scale}`, () => new THREE.PlaneGeometry(1.7 * scale, 1.7 * scale));
+  const shadowMat = getCachedMat('m_shadow_mat', () =>
     new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.58 })
   );
+  const shadow = new THREE.Mesh(shadowGeo, shadowMat);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.02;
   root.add(shadow);
@@ -1213,21 +1244,27 @@ export function createMonsterMeshRig(
   };
 
   const palette = colorMap[kind] || colorMap.goblin;
-  const mainMat = new THREE.MeshStandardMaterial({
-    color: palette.main,
-    roughness: kind === 'treant' || kind === 'golem' ? 0.92 : 0.45,
-    metalness: kind === 'treant' || kind === 'wolf' || kind === 'golem' ? 0.1 : 0.62,
-    bumpMap: kind === 'treant' ? shared.bark.bumpMap : kind === 'golem' ? shared.stone.bumpMap : shared.metal.bumpMap,
-    bumpScale: kind === 'treant' || kind === 'golem' ? 0.065 : 0.025,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: palette.accent,
-    roughness: 0.25,
-    metalness: 0.72,
-    emissive: isBoss || kind === 'golem' || kind === 'sentinel' ? new THREE.Color(palette.accent) : new THREE.Color(0x000000),
-    emissiveIntensity: isBoss ? 0.5 : kind === 'golem' || kind === 'sentinel' ? 0.9 : 0,
-  });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: palette.eye });
+  const createMainMat = () =>
+    new THREE.MeshStandardMaterial({
+      color: palette.main,
+      roughness: kind === 'treant' || kind === 'golem' ? 0.92 : 0.45,
+      metalness: kind === 'treant' || kind === 'wolf' || kind === 'golem' ? 0.1 : 0.62,
+      bumpMap: kind === 'treant' ? shared.bark.bumpMap : kind === 'golem' ? shared.stone.bumpMap : shared.metal.bumpMap,
+      bumpScale: kind === 'treant' || kind === 'golem' ? 0.065 : 0.025,
+    });
+  const createAccentMat = () =>
+    new THREE.MeshStandardMaterial({
+      color: palette.accent,
+      roughness: 0.25,
+      metalness: 0.72,
+      emissive: isBoss || kind === 'golem' || kind === 'sentinel' ? new THREE.Color(palette.accent) : new THREE.Color(0x000000),
+      emissiveIntensity: isBoss ? 0.5 : kind === 'golem' || kind === 'sentinel' ? 0.9 : 0,
+    });
+
+  // Non-boss monsters share cached materials; Bosses own dedicated materials for Phase 2 Enrage modulation
+  const mainMat = isBoss ? createMainMat() : getCachedMat(`m_main:${kind}`, createMainMat);
+  const accentMat = isBoss ? createAccentMat() : getCachedMat(`m_accent:${kind}`, createAccentMat);
+  const eyeMat = getCachedMat(`m_eye:${palette.eye}`, () => new THREE.MeshBasicMaterial({ color: palette.eye }));
 
   const eyeMeshes: THREE.Mesh[] = [];
   let leftLimb: THREE.Object3D = new THREE.Group();
@@ -1714,48 +1751,60 @@ export function createMonsterMeshRig(
     rightLimb.add(rArm, maceShaft, maceHead);
     body.add(leftLimb, rightLimb);
   } else if (kind === 'golem' || kind === 'sentinel') {
-    // Arcane Golem / Sentinel: Porous fractured stone boulders + glowing cyan crystal core & spires!
+    // Arcane Golem / Sentinel: Porous fractured stone boulders + glowing cyan crystal core & spires (shared geometries)
     const s = isBoss ? 1.85 : 1.05;
-    const boulderTorso = new THREE.Mesh(createRoughRockGeometry(0.62 * s, 1, 7), mainMat);
+    const boulderTorso = new THREE.Mesh(
+      getCachedGeo(`m_rock:${0.62 * s}:1:7`, () => createRoughRockGeometry(0.62 * s, 1, 7)),
+      mainMat
+    );
     boulderTorso.position.y = 1.4 * s;
     boulderTorso.scale.set(1.15, 1.18, 0.85);
     boulderTorso.castShadow = true;
     body.add(boulderTorso);
 
-    const crystalCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.28 * s, 0), accentMat);
+    const crystalCore = new THREE.Mesh(
+      getCachedGeo(`m_oct:${0.28 * s}`, () => new THREE.OctahedronGeometry(0.28 * s, 0)),
+      accentMat
+    );
     crystalCore.position.set(0, 1.45 * s, 0.45 * s);
     body.add(crystalCore);
 
-    // Floating crystalline spires around shoulders
+    const shardGeo = getCachedGeo(`m_oct:${0.22 * s}`, () => new THREE.OctahedronGeometry(0.22 * s, 0));
     [-0.65 * s, 0.65 * s].forEach((sx, idx) => {
-      const shard = new THREE.Mesh(new THREE.OctahedronGeometry(0.22 * s, 0), accentMat);
+      const shard = new THREE.Mesh(shardGeo, accentMat);
       shard.scale.set(0.7, 1.9, 0.7);
       shard.position.set(sx, 2.05 * s, -0.1 * s);
       shard.rotation.z = idx === 0 ? 0.35 : -0.35;
       body.add(shard);
     });
 
-    if (enableLights) {
-      const pt = new THREE.PointLight(palette.accent, isBoss ? 3.2 : 1.4, 8, 2);
+    if (enableLights && isBoss) {
+      const pt = new THREE.PointLight(palette.accent, 3.2, 8, 2);
       pt.position.set(0, 1.5 * s, 0.7 * s);
       body.add(pt);
     }
 
-    const head = new THREE.Mesh(createRoughRockGeometry(0.28 * s, 1, 2), mainMat);
+    const head = new THREE.Mesh(
+      getCachedGeo(`m_rock:${0.28 * s}:1:2`, () => createRoughRockGeometry(0.28 * s, 1, 2)),
+      mainMat
+    );
     head.position.y = 2.15 * s;
     head.castShadow = true;
     body.add(head);
 
-    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.06 * s), eyeMat);
+    const eyeGeo = getCachedGeo(`m_sph:${0.06 * s}`, () => new THREE.SphereGeometry(0.06 * s));
+    const e1 = new THREE.Mesh(eyeGeo, eyeMat);
     e1.position.set(-0.09 * s, 2.18 * s, 0.24 * s);
     const e2 = e1.clone();
     e2.position.x = 0.09 * s;
     body.add(e1, e2);
     eyeMeshes.push(e1, e2);
 
-    // Heavy floating stone legs + stone fist arms
     [-0.28 * s, 0.28 * s].forEach((lx) => {
-      const leg = new THREE.Mesh(createRoughRockGeometry(0.24 * s, 0, lx), mainMat);
+      const leg = new THREE.Mesh(
+        getCachedGeo(`m_rock:${0.24 * s}:0:${lx}`, () => createRoughRockGeometry(0.24 * s, 0, lx)),
+        mainMat
+      );
       leg.scale.set(0.85, 1.7, 0.85);
       leg.position.set(lx, 0.44 * s, 0);
       leg.castShadow = true;
@@ -1764,69 +1813,82 @@ export function createMonsterMeshRig(
 
     leftLimb = new THREE.Group();
     leftLimb.position.set(-0.82 * s, 1.55 * s, 0);
-    const lFist = new THREE.Mesh(createRoughRockGeometry(0.27 * s, 0, 11), mainMat);
+    const lFist = new THREE.Mesh(
+      getCachedGeo(`m_rock:${0.27 * s}:0:11`, () => createRoughRockGeometry(0.27 * s, 0, 11)),
+      mainMat
+    );
     lFist.position.y = -0.55 * s;
     lFist.scale.set(0.95, 1.65, 0.95);
     leftLimb.add(lFist);
 
     rightLimb = new THREE.Group();
     rightLimb.position.set(0.82 * s, 1.55 * s, 0);
-    const rFist = new THREE.Mesh(createRoughRockGeometry(0.27 * s, 0, 13), mainMat);
+    const rFist = new THREE.Mesh(
+      getCachedGeo(`m_rock:${0.27 * s}:0:13`, () => createRoughRockGeometry(0.27 * s, 0, 13)),
+      mainMat
+    );
     rFist.position.y = -0.55 * s;
     rFist.scale.set(0.95, 1.65, 0.95);
     rightLimb.add(rFist);
     body.add(leftLimb, rightLimb);
   } else if (kind === 'wolf' || kind === 'stalker') {
-    // Organic sculpted predator hound / shadow stalker (NO boxy torso!)
-    const spineProfile = [
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.22, 0.15),
-      new THREE.Vector2(0.32, 0.55),
-      new THREE.Vector2(0.28, 1.05),
-      new THREE.Vector2(0.35, 1.35),
-      new THREE.Vector2(0.18, 1.55),
-      new THREE.Vector2(0.0, 1.6),
-    ];
-    const torso = new THREE.Mesh(new THREE.LatheGeometry(spineProfile, 12), mainMat);
+    const torsoGeo = getCachedGeo('m_wolf_torso', () => {
+      const spineProfile = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.22, 0.15),
+        new THREE.Vector2(0.32, 0.55),
+        new THREE.Vector2(0.28, 1.05),
+        new THREE.Vector2(0.35, 1.35),
+        new THREE.Vector2(0.18, 1.55),
+        new THREE.Vector2(0.0, 1.6),
+      ];
+      return new THREE.LatheGeometry(spineProfile, 12);
+    });
+    const torso = new THREE.Mesh(torsoGeo, mainMat);
     torso.rotation.x = Math.PI / 2;
     torso.position.set(0, 0.72, -0.78);
     torso.scale.set(0.95, 1, 0.92);
     torso.castShadow = true;
     body.add(torso);
 
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 0.45, 9), mainMat);
+    const neck = new THREE.Mesh(getCachedGeo('m_wolf_neck', () => new THREE.CylinderGeometry(0.18, 0.26, 0.45, 9)), mainMat);
     neck.position.set(0, 0.92, 0.58);
     neck.rotation.x = 0.5;
     body.add(neck);
 
-    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.62, 7), mainMat);
+    const snout = new THREE.Mesh(getCachedGeo('m_wolf_snout', () => new THREE.ConeGeometry(0.23, 0.62, 7)), mainMat);
     snout.rotation.x = Math.PI / 2;
     snout.position.set(0, 1.02, 0.88);
     body.add(snout);
 
+    const earGeo = getCachedGeo('m_wolf_ear', () => new THREE.ConeGeometry(0.07, 0.26, 5));
     [-0.14, 0.14].forEach((ex) => {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.26, 5), accentMat);
+      const ear = new THREE.Mesh(earGeo, accentMat);
       ear.position.set(ex, 1.24, 0.65);
       ear.rotation.z = ex < 0 ? 0.25 : -0.25;
       body.add(ear);
     });
 
-    const tailCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.78, -0.72),
-      new THREE.Vector3(0, 0.95, -1.05),
-      new THREE.Vector3(0, 1.15, -1.28),
-    ]);
-    const tail = new THREE.Mesh(new THREE.TubeGeometry(tailCurve, 6, 0.055, 6, false), accentMat);
+    const tailGeo = getCachedGeo('m_wolf_tail', () => {
+      const tailCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.78, -0.72),
+        new THREE.Vector3(0, 0.95, -1.05),
+        new THREE.Vector3(0, 1.15, -1.28),
+      ]);
+      return new THREE.TubeGeometry(tailCurve, 6, 0.055, 6, false);
+    });
+    const tail = new THREE.Mesh(tailGeo, accentMat);
     body.add(tail);
 
-    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.052), eyeMat);
+    const wolfEyeGeo = getCachedGeo('m_sph:0.052', () => new THREE.SphereGeometry(0.052));
+    const e1 = new THREE.Mesh(wolfEyeGeo, eyeMat);
     e1.position.set(-0.11, 1.09, 0.88);
     const e2 = e1.clone();
     e2.position.x = 0.11;
     body.add(e1, e2);
     eyeMeshes.push(e1, e2);
 
-    const legGeo = new THREE.CylinderGeometry(0.085, 0.055, 0.62, 8);
+    const legGeo = getCachedGeo('m_wolf_leg', () => new THREE.CylinderGeometry(0.085, 0.055, 0.62, 8));
     leftLimb = new THREE.Mesh(legGeo, accentMat);
     leftLimb.position.set(-0.24, 0.31, 0.45);
     rightLimb = new THREE.Mesh(legGeo, accentMat);
@@ -1837,25 +1899,32 @@ export function createMonsterMeshRig(
     br.position.set(0.24, 0.31, -0.45);
     body.add(leftLimb, rightLimb, bl, br);
   } else if (kind === 'wyvern' || kind === 'seraph') {
-    // Winged Gargoyle / Abyssal Seraph with scalloped leather wings & curved horns
     const s = isBoss ? 1.75 : 1.0;
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.32 * s, 0.22 * s, 1.1 * s, 10), mainMat);
+    const torso = new THREE.Mesh(
+      getCachedGeo(`m_wyv_torso:${s}`, () => new THREE.CylinderGeometry(0.32 * s, 0.22 * s, 1.1 * s, 10)),
+      mainMat
+    );
     torso.position.y = 1.45 * s;
     torso.castShadow = true;
     body.add(torso);
 
-    const head = new THREE.Mesh(createRoughRockGeometry(0.26 * s, 1, 5), mainMat);
+    const head = new THREE.Mesh(
+      getCachedGeo(`m_rock:${0.26 * s}:1:5`, () => createRoughRockGeometry(0.26 * s, 1, 5)),
+      mainMat
+    );
     head.position.set(0, 2.15 * s, 0.14 * s);
     body.add(head);
 
+    const hornGeo = getCachedGeo(`m_wyv_horn:${s}`, () => new THREE.ConeGeometry(0.06 * s, 0.4 * s, 6));
     [-1, 1].forEach((side) => {
-      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.06 * s, 0.4 * s, 6), accentMat);
+      const horn = new THREE.Mesh(hornGeo, accentMat);
       horn.position.set(side * 0.18 * s, 2.42 * s, 0.05 * s);
       horn.rotation.z = -side * 0.45;
       body.add(horn);
     });
 
-    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.055 * s), eyeMat);
+    const wyvEyeGeo = getCachedGeo(`m_sph:${0.055 * s}`, () => new THREE.SphereGeometry(0.055 * s));
+    const e1 = new THREE.Mesh(wyvEyeGeo, eyeMat);
     e1.position.set(-0.1 * s, 2.18 * s, 0.34 * s);
     const e2 = e1.clone();
     e2.position.x = 0.1 * s;
@@ -1865,15 +1934,17 @@ export function createMonsterMeshRig(
     wingsGroup = new THREE.Group();
     wingsGroup.position.set(0, 1.78 * s, -0.18 * s);
     body.add(wingsGroup);
-    const wingGeo = createScallopedWingGeometry(1.55 * s, 1.05 * s);
-    const leatherMat = new THREE.MeshStandardMaterial({
-      color: palette.main,
-      roughness: 0.72,
-      metalness: 0.2,
-      bumpMap: shared.stone.bumpMap,
-      bumpScale: 0.02,
-      side: THREE.DoubleSide,
-    });
+    const wingGeo = getCachedGeo(`m_wyv_wing:${s}`, () => createScallopedWingGeometry(1.55 * s, 1.05 * s));
+    const leatherMat = getCachedMat(`m_leather:${palette.main}`, () =>
+      new THREE.MeshStandardMaterial({
+        color: palette.main,
+        roughness: 0.72,
+        metalness: 0.2,
+        bumpMap: shared.stone.bumpMap,
+        bumpScale: 0.02,
+        side: THREE.DoubleSide,
+      })
+    );
     const wingL = new THREE.Mesh(wingGeo, leatherMat);
     wingL.scale.x = -1;
     wingL.position.x = -0.2 * s;
@@ -1883,58 +1954,75 @@ export function createMonsterMeshRig(
     rightLimb = wingR;
     wingsGroup.add(wingL, wingR);
   } else if (kind === 'hydra') {
-    const baseBody = new THREE.Mesh(createRoughRockGeometry(1.25, 1, 14), mainMat);
+    const baseBody = new THREE.Mesh(
+      getCachedGeo('m_rock:1.25:1:14', () => createRoughRockGeometry(1.25, 1, 14)),
+      mainMat
+    );
     baseBody.position.y = 1.15;
     baseBody.scale.set(1.2, 0.9, 1.45);
     baseBody.castShadow = true;
     body.add(baseBody);
 
+    const headGeo = getCachedGeo('m_hydra_head', () => new THREE.ConeGeometry(0.36, 0.85, 7));
+    const hydraEyeGeo = getCachedGeo('m_sph:0.08', () => new THREE.SphereGeometry(0.08));
     [-0.72, 0, 0.72].forEach((ox, idx) => {
-      const curve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(ox * 0.4, 1.6, 0.4),
-        new THREE.Vector3(ox * 0.9, 2.5 + (idx === 1 ? 0.35 : 0), 0.75),
-        new THREE.Vector3(ox, 3.25 + (idx === 1 ? 0.45 : 0), 1.15),
-      ]);
-      const neck = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.22, 8, false), mainMat);
+      const neckGeo = getCachedGeo(`m_hydra_neck:${idx}`, () => {
+        const curve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(ox * 0.4, 1.6, 0.4),
+          new THREE.Vector3(ox * 0.9, 2.5 + (idx === 1 ? 0.35 : 0), 0.75),
+          new THREE.Vector3(ox, 3.25 + (idx === 1 ? 0.45 : 0), 1.15),
+        ]);
+        return new THREE.TubeGeometry(curve, 10, 0.22, 8, false);
+      });
+      const neck = new THREE.Mesh(neckGeo, mainMat);
       neck.castShadow = true;
       body.add(neck);
 
-      const h = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.85, 7), accentMat);
+      const h = new THREE.Mesh(headGeo, accentMat);
       h.rotation.x = Math.PI / 2;
       h.position.set(ox, 3.28 + (idx === 1 ? 0.45 : 0), 1.35);
       body.add(h);
-      const e = new THREE.Mesh(new THREE.SphereGeometry(0.08), eyeMat);
+      const e = new THREE.Mesh(hydraEyeGeo, eyeMat);
       e.position.set(ox, 3.4 + (idx === 1 ? 0.45 : 0), 1.55);
       body.add(e);
       eyeMeshes.push(e);
     });
 
-    leftLimb = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.95, 7), accentMat);
+    const hydraLimbGeo = getCachedGeo('m_hydra_limb', () => new THREE.CylinderGeometry(0.24, 0.3, 0.95, 7));
+    leftLimb = new THREE.Mesh(hydraLimbGeo, accentMat);
     leftLimb.position.set(-0.95, 0.48, 0.4);
-    rightLimb = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.95, 7), accentMat);
+    rightLimb = new THREE.Mesh(hydraLimbGeo, accentMat);
     rightLimb.position.set(0.95, 0.48, 0.4);
     body.add(leftLimb, rightLimb);
   } else {
-    // Organic Humanoid / Undead Sovereign / Demon / Witch / Goblin Raider
+    // Organic Humanoid / Undead Sovereign / Demon / Witch / Goblin Raider (cached geometries)
     const s = isBoss ? 1.85 : 1.0;
+    const legGeo = getCachedGeo(`m_hum_leg:${s}`, () => new THREE.CylinderGeometry(0.11 * s, 0.08 * s, 0.78 * s, 8));
     [-0.18 * s, 0.18 * s].forEach((lx) => {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * s, 0.08 * s, 0.78 * s, 8), accentMat);
+      const leg = new THREE.Mesh(legGeo, accentMat);
       leg.position.set(lx, 0.39 * s, 0);
       leg.castShadow = true;
       body.add(leg);
     });
 
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.38 * s, 0.24 * s, 0.88 * s, 10), mainMat);
+    const torso = new THREE.Mesh(
+      getCachedGeo(`m_hum_torso:${s}`, () => new THREE.CylinderGeometry(0.38 * s, 0.24 * s, 0.88 * s, 10)),
+      mainMat
+    );
     torso.position.y = 1.15 * s;
     torso.castShadow = true;
     body.add(torso);
 
-    const head = new THREE.Mesh(createRoughRockGeometry(0.24 * s, 1, 19), mainMat);
+    const head = new THREE.Mesh(
+      getCachedGeo(`m_rock:${0.24 * s}:1:19`, () => createRoughRockGeometry(0.24 * s, 1, 19)),
+      mainMat
+    );
     head.position.y = 1.78 * s;
     head.castShadow = true;
     body.add(head);
 
-    const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.055 * s), eyeMat);
+    const eyeGeo = getCachedGeo(`m_sph:${0.055 * s}`, () => new THREE.SphereGeometry(0.055 * s));
+    const e1 = new THREE.Mesh(eyeGeo, eyeMat);
     e1.position.set(-0.09 * s, 1.8 * s, 0.2 * s);
     const e2 = e1.clone();
     e2.position.x = 0.09 * s;
@@ -1942,11 +2030,15 @@ export function createMonsterMeshRig(
     eyeMeshes.push(e1, e2);
 
     if (isBoss || kind === 'demon' || kind === 'sovereign') {
-      const halo = new THREE.Mesh(new THREE.TorusGeometry(0.55 * s, 0.042 * s, 8, 22), accentMat);
+      const halo = new THREE.Mesh(
+        getCachedGeo(`m_hum_halo:${s}`, () => new THREE.TorusGeometry(0.55 * s, 0.042 * s, 8, 22)),
+        accentMat
+      );
       halo.position.set(0, 1.85 * s, -0.35 * s);
       body.add(halo);
 
-      const hornL = new THREE.Mesh(new THREE.ConeGeometry(0.085 * s, 0.56 * s, 7), accentMat);
+      const hornGeo = getCachedGeo(`m_hum_horn:${s}`, () => new THREE.ConeGeometry(0.085 * s, 0.56 * s, 7));
+      const hornL = new THREE.Mesh(hornGeo, accentMat);
       hornL.position.set(-0.26 * s, 2.08 * s, 0);
       hornL.rotation.z = 0.48;
       const hornR = hornL.clone();
@@ -1955,7 +2047,7 @@ export function createMonsterMeshRig(
       body.add(hornL, hornR);
     }
 
-    const armGeo = new THREE.CylinderGeometry(0.11 * s, 0.085 * s, 0.88 * s, 8);
+    const armGeo = getCachedGeo(`m_hum_arm:${s}`, () => new THREE.CylinderGeometry(0.11 * s, 0.085 * s, 0.88 * s, 8));
     leftLimb = new THREE.Mesh(armGeo, mainMat);
     leftLimb.position.set(-0.52 * s, 1.15 * s, 0);
     leftLimb.castShadow = true;
@@ -1964,7 +2056,10 @@ export function createMonsterMeshRig(
     rightLimb.castShadow = true;
 
     if (kind === 'sovereign' || kind === 'skeleton' || kind === 'goblin' || kind === 'demon') {
-      const weapon = new THREE.Mesh(createSculptedSwordGeometry(1.45 * s, 0.14 * s), accentMat);
+      const weapon = new THREE.Mesh(
+        getCachedGeo(`m_hum_sword:${s}`, () => createSculptedSwordGeometry(1.45 * s, 0.14 * s)),
+        accentMat
+      );
       weapon.position.set(0, -0.45 * s, 0.25 * s);
       weapon.rotation.x = Math.PI / 2 - 0.3;
       rightLimb.add(weapon);
@@ -1974,16 +2069,27 @@ export function createMonsterMeshRig(
 
   let enrageAura: THREE.Mesh | undefined;
   if (isBoss || isMiniBoss) {
-    enrageAura = new THREE.Mesh(
-      new THREE.RingGeometry(1.1 * (isBoss ? 1.55 : 1.0), 1.38 * (isBoss ? 1.55 : 1.0), 36),
-      new THREE.MeshBasicMaterial({
-        color: isBoss ? 0xdc2626 : 0xf59e0b,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: isMiniBoss ? 0.42 : 0.0,
-        depthWrite: false,
-      })
+    const auraGeo = getCachedGeo(`m_enrage_ring:${isBoss ? 1 : 0}`, () =>
+      new THREE.RingGeometry(1.1 * (isBoss ? 1.55 : 1.0), 1.38 * (isBoss ? 1.55 : 1.0), 36)
     );
+    const auraMat = isBoss
+      ? new THREE.MeshBasicMaterial({
+          color: 0xdc2626,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.0,
+          depthWrite: false,
+        })
+      : getCachedMat('m_aura_miniboss', () =>
+          new THREE.MeshBasicMaterial({
+            color: 0xf59e0b,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.42,
+            depthWrite: false,
+          })
+        );
+    enrageAura = new THREE.Mesh(auraGeo, auraMat);
     enrageAura.rotation.x = -Math.PI / 2;
     enrageAura.position.y = 0.06;
     enrageAura.visible = isMiniBoss;

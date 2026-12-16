@@ -293,10 +293,17 @@ export default function App() {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
-      saveTimerRef.current = window.setTimeout(async () => {
-        if (!profileRef.current) return;
-        const ok = await savePlayerToCloud(profileRef.current);
-        setCloudStatus(ok ? 'synced' : 'error');
+      saveTimerRef.current = window.setTimeout(() => {
+        const snapshot = profileRef.current;
+        if (!snapshot) return;
+        void (async () => {
+          try {
+            const ok = await savePlayerToCloud(snapshot);
+            setCloudStatus(ok ? 'synced' : 'error');
+          } catch {
+            setCloudStatus('error');
+          }
+        })();
       }, 350);
 
       return next;
@@ -731,12 +738,12 @@ export default function App() {
     }
   };
 
-  const handleStartExpedition = async () => {
+  const handleStartExpedition = () => {
     if (!currentRoom || !profile) return;
     setActiveModal(null);
     setBattleResult(null);
     setSceneMode('battle');
-    await updateRoomMeta(currentRoom.room_code, { status: 'playing' });
+    void updateRoomMeta(currentRoom.room_code, { status: 'playing' }).catch(() => {});
     const isHost = currentRoom.host_username === profile.username;
     if (selectedMode === 'ranked') {
       engineRef.current?.startRankedMode(currentRoom.difficulty, isHost, Math.max(1, roomPlayers.length), 1);
@@ -750,14 +757,14 @@ export default function App() {
     }
   };
 
-  const handleExitBattleToLobby = async () => {
+  const handleExitBattleToLobby = () => {
     setBattleResult(null);
     setRankedToast(null);
     setSceneMode('lobby');
     if (currentRoom && (currentRoom.room_code === 'SOLO' || currentRoom.room_code === 'RANKD')) {
       setCurrentRoom(null);
     } else if (currentRoom && profile && currentRoom.host_username === profile.username) {
-      await updateRoomMeta(currentRoom.room_code, { status: 'lobby' });
+      void updateRoomMeta(currentRoom.room_code, { status: 'lobby' }).catch(() => {});
     }
     engineRef.current?.enterLobby();
   };

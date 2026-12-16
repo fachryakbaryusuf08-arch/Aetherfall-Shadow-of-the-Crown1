@@ -7,6 +7,7 @@ import {
   calculateElementalHit,
   calculateRankedPointsAward,
   clampJoystickOrigin,
+  clampRenderPixelRatio,
   computeRankedStageParams,
   computeSoftAutoTargetYaw,
   computeUltimateChargeGain,
@@ -15,6 +16,7 @@ import {
   projectToMinimapRadar,
   shouldTriggerPhase2Enrage,
   sortInventoryItems,
+  takeStaggeredSpawnBatch,
 } from './combatMath';
 
 test('calculateElementalHit applies weakness, Light vs Dark bonus, buff, and crit multipliers', () => {
@@ -185,4 +187,29 @@ test('computeSoftAutoTargetYaw targets nearest enemy within front cone and ignor
 
   const noneBehind = computeSoftAutoTargetYaw(0, 0, 0, [{ x: 0, z: -6, dead: false }], 11.5);
   assert.equal(noneBehind, null);
+});
+
+test('clampRenderPixelRatio caps WebGLRenderer pixel ratio at <= 1.5 across quality tiers', () => {
+  assert.equal(clampRenderPixelRatio(3, 'high', false), 1.5);
+  assert.equal(clampRenderPixelRatio(3, 'medium', false), 1.25);
+  assert.equal(clampRenderPixelRatio(3, 'low', false), 0.85);
+  assert.equal(clampRenderPixelRatio(1, 'high', false), 1);
+  assert.equal(clampRenderPixelRatio(3, 'high', true), 1);
+});
+
+test('takeStaggeredSpawnBatch prioritizes bosses and mini-bosses while limiting spawns per frame', () => {
+  const pending = [
+    { id: 'mob1', isBoss: false, isMiniBoss: false },
+    { id: 'mob2', isBoss: false, isMiniBoss: false },
+    { id: 'mini', isBoss: false, isMiniBoss: true },
+    { id: 'boss', isBoss: true, isMiniBoss: false },
+  ];
+  const batch = takeStaggeredSpawnBatch(pending, 2);
+  assert.deepEqual(
+    batch.map((m) => m.id),
+    ['boss', 'mini']
+  );
+
+  const full = takeStaggeredSpawnBatch(pending, Infinity);
+  assert.equal(full.length, 4);
 });

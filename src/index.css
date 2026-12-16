@@ -243,20 +243,16 @@
 @keyframes cardRevealPop {
   0% {
     opacity: 0;
-    transform: scale(0.75) rotateY(70deg);
-  }
-  65% {
-    opacity: 1;
-    transform: scale(1.05) rotateY(-6deg);
+    transform: scale(0.86);
   }
   100% {
     opacity: 1;
-    transform: scale(1) rotateY(0deg);
+    transform: scale(1);
   }
 }
 
 .animate-card-reveal {
-  animation: cardRevealPop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: cardRevealPop 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes rotatePhone {

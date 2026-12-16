@@ -302,3 +302,31 @@ export function getUltimateLabelForClass(cls: ClassType): string {
       return 'Divine Sanctuary';
   }
 }
+
+export const MAX_RENDER_PIXEL_RATIO = 1.5;
+
+export function clampRenderPixelRatio(
+  devicePixelRatio: number,
+  quality: 'low' | 'medium' | 'high',
+  isSoftwareGl: boolean
+): number {
+  if (isSoftwareGl) return 1;
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  if (quality === 'low') return Math.min(safeDpr, 0.85);
+  if (quality === 'medium') return Math.min(safeDpr, 1.25);
+  return Math.min(safeDpr, MAX_RENDER_PIXEL_RATIO);
+}
+
+export function takeStaggeredSpawnBatch<T extends { isBoss?: boolean; isMiniBoss?: boolean }>(
+  pending: T[],
+  maxPerFrame: number
+): T[] {
+  if (pending.length === 0 || maxPerFrame <= 0) return [];
+  if (!Number.isFinite(maxPerFrame)) return [...pending];
+  const sorted = [...pending].sort((a, b) => {
+    const rankA = a.isBoss ? 0 : a.isMiniBoss ? 1 : 2;
+    const rankB = b.isBoss ? 0 : b.isMiniBoss ? 1 : 2;
+    return rankA - rankB;
+  });
+  return sorted.slice(0, maxPerFrame);
+}
