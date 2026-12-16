@@ -1990,6 +1990,24 @@ export function createMonsterMeshRig(
     root.add(enrageAura);
   }
 
+  // Aura mata bercahaya (sprite additive) — makin serem + kena bloom
+  const eyeGlowTex = getSoftGlowParticleTexture();
+  for (const eye of eyeMeshes) {
+    const glow = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: eyeGlowTex,
+        color: palette.eye,
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    glow.scale.setScalar(isBoss ? 0.9 : isMiniBoss ? 0.6 : 0.4);
+    glow.name = 'eyeGlow';
+    eye.add(glow);
+  }
+
   return {
     root,
     body,

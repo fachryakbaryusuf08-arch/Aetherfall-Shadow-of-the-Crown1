@@ -302,3 +302,12 @@ export function getUltimateLabelForClass(cls: ClassType): string {
       return 'Divine Sanctuary';
   }
 }
+
+export const PERFECT_DODGE_COOLDOWN = 0.9;
+export const PERFECT_DODGE_ULT_GAIN = 10;
+
+/** Damage hazard (lava/poison) berbasis % max HP; kesulitan menambah setengah dari bonus ATK-nya. */
+export function computeHazardTickDamage(maxHp: number, pct: number, diffAtk: number): number {
+  const scale = 1 + (Math.max(1, diffAtk) - 1) * 0.5;
+  return Math.max(1, Math.round(Math.max(0, maxHp) * Math.max(0, pct) * scale));
+}

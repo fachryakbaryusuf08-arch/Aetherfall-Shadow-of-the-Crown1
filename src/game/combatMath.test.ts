@@ -186,3 +186,12 @@ test('computeSoftAutoTargetYaw targets nearest enemy within front cone and ignor
   const noneBehind = computeSoftAutoTargetYaw(0, 0, 0, [{ x: 0, z: -6, dead: false }], 11.5);
   assert.equal(noneBehind, null);
 });
+
+test('computeHazardTickDamage scales with max HP and difficulty', async () => {
+  const { computeHazardTickDamage, PERFECT_DODGE_COOLDOWN, PERFECT_DODGE_ULT_GAIN } = await import('./combatMath');
+  assert.equal(computeHazardTickDamage(1000, 0.06, 1), 60);
+  assert.equal(computeHazardTickDamage(1000, 0.06, 2), 90);
+  assert.equal(computeHazardTickDamage(0, 0.06, 1), 1);
+  assert.ok(computeHazardTickDamage(2000, 0.06, 1.4) > computeHazardTickDamage(2000, 0.06, 1));
+  assert.ok(PERFECT_DODGE_COOLDOWN > 0 && PERFECT_DODGE_ULT_GAIN > 0 && PERFECT_DODGE_ULT_GAIN <= 34);
+});

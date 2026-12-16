@@ -21,6 +21,9 @@ import {
   computeUltimateChargeGain,
   normalizeAngleDelta,
   shouldTriggerPhase2Enrage,
+  computeHazardTickDamage,
+  PERFECT_DODGE_COOLDOWN,
+  PERFECT_DODGE_ULT_GAIN,
   type RankedStageParams,
 } from './combatMath';
 import { buildBattleMapEnvironment, buildLobbyEnvironment, type AnimatedEnvHandle } from './maps';
@@ -33,7 +36,7 @@ import {
   type HeroRig,
   type MonsterMeshRig,
 } from './models';
-import { createContactShadowTexture, createRunicTelegraphTexture } from './textures';
+import { createContactShadowTexture, createRunicTelegraphTexture, getSoftGlowParticleTexture } from './textures';
 import type {
   ClassType,
   Difficulty,
@@ -163,6 +166,32 @@ const _vec3A = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 const _camLook = new THREE.Vector3();
 
+/** Buang geometry + material (bukan texture shared) supaya memori GPU tidak bocor. */
+function disposeObject3D(obj: THREE.Object3D) {
+  obj.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry && !(child as THREE.Sprite).isSprite) mesh.geometry.dispose();
+    const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+    else if (mat) mat.dispose();
+  });
+}
+
+const AMBIENT_CONFIGS: Record<
+  number,
+  { color: number; size: number; opacity: number; kind: 'rise' | 'fall' | 'drift'; additive: boolean }
+> = {
+  0: { color: 0xfde68a, size: 0.28, opacity: 0.55, kind: 'drift', additive: true },
+  1: { color: 0xd9f99d, size: 0.3, opacity: 0.7, kind: 'drift', additive: true },
+  2: { color: 0x7dd3fc, size: 0.3, opacity: 0.65, kind: 'drift', additive: true },
+  3: { color: 0xffffff, size: 0.26, opacity: 0.9, kind: 'fall', additive: false },
+  4: { color: 0xa5b4fc, size: 0.32, opacity: 0.55, kind: 'drift', additive: true },
+  5: { color: 0xf87171, size: 0.26, opacity: 0.75, kind: 'rise', additive: true },
+  6: { color: 0x5eead4, size: 0.3, opacity: 0.6, kind: 'rise', additive: true },
+  7: { color: 0xfb923c, size: 0.26, opacity: 0.85, kind: 'rise', additive: true },
+  8: { color: 0xc084fc, size: 0.34, opacity: 0.65, kind: 'drift', additive: true },
+};
+
 function detectSoftwareGl(): boolean {
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
@@ -217,6 +246,20 @@ export class AetherfallEngine {
   private telegraphMeshes = new Map<string, THREE.Group>();
   private dropMeshes = new Map<string, THREE.Mesh>();
   private vfxList: VfxMesh[] = [];
+  private dyingRigs: Array<{
+    rig: MonsterMeshRig;
+    t: number;
+    dur: number;
+    tilt: number;
+    mats: Array<{ m: THREE.Material; base: number }>;
+  }> = [];
+  private ambientPoints: THREE.Points | null = null;
+  private ambientVel: Float32Array | null = null;
+  private ambientSeed: Float32Array | null = null;
+  private ambientKind: 'rise' | 'fall' | 'drift' = 'drift';
+  private ambientKey = '';
+  private perfectDodgeCd = 0;
+  private flashBase = new WeakMap<THREE.MeshStandardMaterial, { c: THREE.Color; i: number }>();
   private enemyProjectiles: EnemyProjectile[] = [];
 
   private lockReticle: THREE.Group;
@@ -885,15 +928,35 @@ export class AetherfallEngine {
   }
 
   private clearBattleEntities() {
-    this.monsterRigs.forEach((r) => this.scene.remove(r.root));
+    this.monsterRigs.forEach((r) => {
+      this.scene.remove(r.root);
+      disposeObject3D(r.root);
+    });
     this.monsterRigs.clear();
-    this.telegraphMeshes.forEach((m) => this.scene.remove(m));
+    this.dyingRigs.forEach((d) => {
+      this.scene.remove(d.rig.root);
+      disposeObject3D(d.rig.root);
+    });
+    this.dyingRigs = [];
+    this.telegraphMeshes.forEach((m) => {
+      this.scene.remove(m);
+      disposeObject3D(m);
+    });
     this.telegraphMeshes.clear();
-    this.dropMeshes.forEach((m) => this.scene.remove(m));
+    this.dropMeshes.forEach((m) => {
+      this.scene.remove(m);
+      disposeObject3D(m);
+    });
     this.dropMeshes.clear();
-    this.vfxList.forEach((v) => this.scene.remove(v.mesh));
+    this.vfxList.forEach((v) => {
+      this.scene.remove(v.mesh);
+      disposeObject3D(v.mesh);
+    });
     this.vfxList = [];
-    this.enemyProjectiles.forEach((p) => this.scene.remove(p.mesh));
+    this.enemyProjectiles.forEach((p) => {
+      this.scene.remove(p.mesh);
+      disposeObject3D(p.mesh);
+    });
     this.enemyProjectiles = [];
     this.monsters = [];
     this.drops = [];
@@ -2173,6 +2236,7 @@ export class AetherfallEngine {
         const tm = this.telegraphMeshes.get(m.id);
         if (tm) {
           this.scene.remove(tm);
+          disposeObject3D(tm);
           this.telegraphMeshes.delete(m.id);
         }
       }
@@ -2180,16 +2244,205 @@ export class AetherfallEngine {
 
     for (const [id, rig] of this.monsterRigs.entries()) {
       if (!aliveIds.has(id)) {
-        this.scene.remove(rig.root);
+        const killed = this.monsters.some((x) => x.id === id && x.dead && !x.isTrainingDummy);
+        if (killed) {
+          this.beginMonsterDeath(rig);
+        } else {
+          this.scene.remove(rig.root);
+          disposeObject3D(rig.root);
+        }
         this.monsterRigs.delete(id);
       }
     }
     for (const [id, tm] of this.telegraphMeshes.entries()) {
       if (!aliveIds.has(id)) {
         this.scene.remove(tm);
+        disposeObject3D(tm);
         this.telegraphMeshes.delete(id);
       }
     }
+  }
+
+  private beginMonsterDeath(rig: MonsterMeshRig) {
+    if (this.dyingRigs.length >= 24) {
+      const old = this.dyingRigs.shift();
+      if (old) {
+        this.scene.remove(old.rig.root);
+        disposeObject3D(old.rig.root);
+      }
+    }
+    const mats: Array<{ m: THREE.Material; base: number }> = [];
+    const seen = new Set<THREE.Material>();
+    rig.root.traverse((child) => {
+      const raw = (child as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      for (const mat of list) {
+        if (seen.has(mat)) continue;
+        seen.add(mat);
+        mats.push({ m: mat, base: mat.opacity });
+        mat.transparent = true;
+      }
+    });
+    if (rig.enrageAura) rig.enrageAura.visible = false;
+    const x = rig.root.position.x;
+    const z = rig.root.position.z;
+    const big = rig.isBoss;
+    this.spawnHitSparksVfx(x, big ? 2.2 : 1.1, z, 0xfef3c7, big ? 22 : 10);
+    this.spawnRingVfx(x, z, big ? 7.5 : 3.2, big ? 0xfbbf24 : 0xe5e7eb, big ? 0.9 : 0.5);
+    if (big) {
+      this.hitStopTimer = Math.max(this.hitStopTimer, 0.09);
+      this.cameraShakeTimer = Math.max(this.cameraShakeTimer, 0.5);
+      this.cameraShakeIntensity = Math.max(this.cameraShakeIntensity, 0.4);
+    }
+    this.dyingRigs.push({ rig, t: 0, dur: big ? 1.5 : 0.75, tilt: (Math.random() - 0.5) * 0.9, mats });
+  }
+
+  private updateDyingRigs(dt: number) {
+    for (let i = this.dyingRigs.length - 1; i >= 0; i--) {
+      const d = this.dyingRigs[i];
+      d.t += dt;
+      const p = Math.min(1, d.t / d.dur);
+      const rig = d.rig;
+      const fall = Math.min(1, p * 3);
+      rig.body.rotation.x = -1.2 * fall;
+      rig.body.rotation.z = d.tilt * fall;
+      rig.body.position.y = -(rig.isBoss ? 0.9 : 0.45) * p * p;
+      rig.leftLimb.rotation.x = -0.9 * fall;
+      rig.rightLimb.rotation.x = -0.6 * fall;
+      if (rig.wingsGroup) rig.wingsGroup.rotation.x = 0.6 * fall;
+      rig.root.scale.setScalar(1 - 0.35 * p * p);
+      const fade = p < 0.5 ? 0 : (p - 0.5) / 0.5;
+      for (const e of d.mats) e.m.opacity = e.base * (1 - fade);
+      if (p >= 1) {
+        this.scene.remove(rig.root);
+        disposeObject3D(rig.root);
+        this.dyingRigs.splice(i, 1);
+      }
+    }
+  }
+
+  private applyMonsterHitFlash(rig: MonsterMeshRig, hitFlash: number) {
+    for (const mat of [rig.mainMaterial, rig.accentMaterial]) {
+      if (!mat) continue;
+      if (hitFlash > 0) {
+        if (!this.flashBase.has(mat)) this.flashBase.set(mat, { c: mat.emissive.clone(), i: mat.emissiveIntensity });
+        mat.emissive.setHex(0xffffff);
+        mat.emissiveIntensity = 0.5 + 1.6 * Math.min(1, hitFlash / 0.15);
+      } else {
+        const base = this.flashBase.get(mat);
+        if (base) {
+          mat.emissive.copy(base.c);
+          mat.emissiveIntensity = base.i;
+          this.flashBase.delete(mat);
+        }
+      }
+    }
+  }
+
+  private tryPerfectDodge() {
+    if (this.dashTimer <= 0 || this.perfectDodgeCd > 0 || this.isDowned) return;
+    this.perfectDodgeCd = PERFECT_DODGE_COOLDOWN;
+    this.ultimateCharge = Math.min(100, this.ultimateCharge + PERFECT_DODGE_ULT_GAIN);
+    this.skillCooldowns.dash = Math.max(0, this.skillCooldowns.dash - 0.6);
+    this.hitStopTimer = Math.max(this.hitStopTimer, 0.06);
+    this.spawnRingVfx(this.playerX, this.playerZ, 3.4, 0x67e8f9, 0.5);
+    this.spawnHitSparksVfx(this.playerX, 1.2, this.playerZ, 0x67e8f9, 8);
+    this.spawnFloatingText('PERFECT DODGE!', new THREE.Vector3(this.playerX, 2.6, this.playerZ), 'crit');
+    soundEngine.playSfx('critClang');
+  }
+
+  private disposeAmbientParticles() {
+    if (this.ambientPoints) {
+      this.scene.remove(this.ambientPoints);
+      this.ambientPoints.geometry.dispose();
+      (this.ambientPoints.material as THREE.Material).dispose();
+      this.ambientPoints = null;
+    }
+    this.ambientVel = null;
+    this.ambientSeed = null;
+  }
+
+  private rebuildAmbientParticles(mapId: number) {
+    this.disposeAmbientParticles();
+    const q = this.settings.graphicsQuality;
+    if (this.isSoftwareGl || q === 'low') return;
+    const count = q === 'high' ? 150 : 90;
+    const cfg = AMBIENT_CONFIGS[mapId] ?? AMBIENT_CONFIGS[0];
+    const R = 24;
+    const pos = new Float32Array(count * 3);
+    const vel = new Float32Array(count * 3);
+    const seed = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = this.playerX + (Math.random() * 2 - 1) * R;
+      pos[i * 3 + 1] = 0.3 + Math.random() * 8.7;
+      pos[i * 3 + 2] = this.playerZ + (Math.random() * 2 - 1) * R;
+      seed[i] = Math.random() * Math.PI * 2;
+      if (cfg.kind === 'rise') {
+        vel[i * 3] = (Math.random() - 0.5) * 0.5;
+        vel[i * 3 + 1] = 0.4 + Math.random() * 0.7;
+        vel[i * 3 + 2] = (Math.random() - 0.5) * 0.5;
+      } else if (cfg.kind === 'fall') {
+        vel[i * 3] = (Math.random() - 0.5) * 0.6;
+        vel[i * 3 + 1] = -(0.8 + Math.random() * 0.8);
+        vel[i * 3 + 2] = (Math.random() - 0.5) * 0.6;
+      } else {
+        vel[i * 3] = (Math.random() - 0.5) * 0.7;
+        vel[i * 3 + 1] = (Math.random() - 0.5) * 0.3;
+        vel[i * 3 + 2] = (Math.random() - 0.5) * 0.7;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      map: getSoftGlowParticleTexture(),
+      color: cfg.color,
+      size: cfg.size,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: cfg.opacity,
+      depthWrite: false,
+      blending: cfg.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    });
+    const pts = new THREE.Points(geo, mat);
+    pts.frustumCulled = false;
+    this.scene.add(pts);
+    this.ambientPoints = pts;
+    this.ambientVel = vel;
+    this.ambientSeed = seed;
+    this.ambientKind = cfg.kind;
+  }
+
+  private updateAmbientParticles(dt: number, elapsed: number) {
+    const mapForAmbient = this.mode === 'lobby' ? 0 : this.mapId;
+    const key = `${this.mode}:${mapForAmbient}:${this.settings.graphicsQuality}:${this.isSoftwareGl ? 1 : 0}`;
+    if (key !== this.ambientKey) {
+      this.ambientKey = key;
+      this.rebuildAmbientParticles(mapForAmbient);
+    }
+    const pts = this.ambientPoints;
+    const vel = this.ambientVel;
+    const seed = this.ambientSeed;
+    if (!pts || !vel || !seed) return;
+    const attr = pts.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    const R = 24;
+    const H = 9;
+    for (let i = 0; i < seed.length; i++) {
+      const ix = i * 3;
+      const flutter = Math.sin(elapsed * 1.3 + seed[i]) * 0.25;
+      arr[ix] += (vel[ix] + flutter) * dt;
+      arr[ix + 1] += vel[ix + 1] * dt;
+      arr[ix + 2] += (vel[ix + 2] + Math.cos(elapsed * 1.1 + seed[i]) * 0.2) * dt;
+      if (arr[ix + 1] > H) arr[ix + 1] = 0.3;
+      else if (arr[ix + 1] < 0.3) arr[ix + 1] = H;
+      const dx = arr[ix] - this.playerX;
+      const dz = arr[ix + 2] - this.playerZ;
+      if (dx > R) arr[ix] -= R * 2;
+      else if (dx < -R) arr[ix] += R * 2;
+      if (dz > R) arr[ix + 2] -= R * 2;
+      else if (dz < -R) arr[ix + 2] += R * 2;
+    }
+    attr.needsUpdate = true;
   }
 
   private syncDropVisuals() {
@@ -2217,6 +2470,7 @@ export class AetherfallEngine {
     for (const [id, mesh] of this.dropMeshes.entries()) {
       if (!active.has(id)) {
         this.scene.remove(mesh);
+        disposeObject3D(mesh);
         this.dropMeshes.delete(id);
       }
     }
@@ -2486,6 +2740,7 @@ export class AetherfallEngine {
         }
         if (v.life <= 0) {
           this.scene.remove(v.mesh);
+          disposeObject3D(v.mesh);
           this.vfxList.splice(i, 1);
         }
       }
@@ -2497,6 +2752,7 @@ export class AetherfallEngine {
     this.skillCooldowns.R = Math.max(0, this.skillCooldowns.R - simDt);
     this.skillCooldowns.dash = Math.max(0, this.skillCooldowns.dash - simDt);
     this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    this.perfectDodgeCd = Math.max(0, this.perfectDodgeCd - dt);
     this.staggerTimer = Math.max(0, this.staggerTimer - dt);
     this.shieldTimer = Math.max(0, this.shieldTimer - simDt);
     this.buffTimer = Math.max(0, this.buffTimer - simDt);
@@ -2754,6 +3010,8 @@ export class AetherfallEngine {
     }
 
     // Update VFX
+    this.updateDyingRigs(dt);
+    this.updateAmbientParticles(dt, elapsed);
     for (let i = this.vfxList.length - 1; i >= 0; i--) {
       const v = this.vfxList[i];
       v.life -= dt;
@@ -2770,6 +3028,7 @@ export class AetherfallEngine {
       }
       if (v.life <= 0) {
         this.scene.remove(v.mesh);
+        disposeObject3D(v.mesh);
         this.vfxList.splice(i, 1);
       }
     }
@@ -2865,7 +3124,7 @@ export class AetherfallEngine {
         this.poisonTickTimer = 0;
         for (const pz of this.envHandle.poisonZones) {
           if (Math.hypot(this.playerX - pz.x, this.playerZ - pz.z) <= pz.radius) {
-            this.applyIncomingDamageToPlayer(Math.round(this.maxHp * 0.08), false, pz.x, pz.z);
+            this.applyIncomingDamageToPlayer(computeHazardTickDamage(this.maxHp, 0.045, 1), false, pz.x, pz.z, true);
             break;
           }
         }
@@ -2880,7 +3139,7 @@ export class AetherfallEngine {
         for (const lz of this.envHandle.lavaZones) {
           if (Math.hypot(this.playerX - lz.x, this.playerZ - lz.z) <= lz.radius) {
             const diff = DIFFICULTY_MULTIPLIERS[this.difficulty];
-            this.applyIncomingDamageToPlayer(Math.round(145 * diff.atk), true, lz.x, lz.z);
+            this.applyIncomingDamageToPlayer(computeHazardTickDamage(this.maxHp, 0.06, diff.atk), true, lz.x, lz.z, true);
             this.spawnFloatingText('LAVA BURN!', new THREE.Vector3(this.playerX, 2.5, this.playerZ), 'burn');
             this.spawnHitSparksVfx(this.playerX, 0.45, this.playerZ, 0xf97316, 6);
             break;
@@ -2909,6 +3168,9 @@ export class AetherfallEngine {
           }
         }
       }
+      if (!destroyed && !this.isDowned && this.invulnTimer > 0 && Math.hypot(this.playerX - p.x, this.playerZ - p.z) <= p.radius + 0.55) {
+        this.tryPerfectDodge();
+      }
       if (!destroyed && !this.isDowned && this.invulnTimer <= 0) {
         if (Math.hypot(this.playerX - p.x, this.playerZ - p.z) <= p.radius + 0.55) {
           this.applyIncomingDamageToPlayer(p.atk, true, p.x, p.z);
@@ -2918,6 +3180,7 @@ export class AetherfallEngine {
       }
       if (destroyed) {
         this.scene.remove(p.mesh);
+        disposeObject3D(p.mesh);
         this.enemyProjectiles.splice(i, 1);
       }
     }
@@ -2995,6 +3258,9 @@ export class AetherfallEngine {
             m.x += (cdx / cdist) * step;
             m.z += (cdz / cdist) * step;
             m.rotY = Math.atan2(cdx, cdz);
+            if (!this.isDowned && this.invulnTimer > 0 && Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.radius + 1.35) {
+              this.tryPerfectDodge();
+            }
             if (!this.isDowned && this.invulnTimer <= 0 && Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.radius + 1.35) {
               this.applyIncomingDamageToPlayer(Math.round(m.atk * (m.enraged ? 1.7 : 1.45)), true, m.x, m.z);
               this.spawnHitSparksVfx(this.playerX, 1.2, this.playerZ, 0xef4444, 8);
@@ -3023,6 +3289,9 @@ export class AetherfallEngine {
               this.spawnRingVfx(m.telegraphX, m.telegraphZ, m.telegraphRadius, m.enraged ? 0xdc2626 : 0xef4444, 0.55);
               soundEngine.playSfx('explosion');
               const playerDist = Math.hypot(this.playerX - m.telegraphX, this.playerZ - m.telegraphZ);
+              if (playerDist <= m.telegraphRadius && this.invulnTimer > 0 && !this.isDowned) {
+                this.tryPerfectDodge();
+              }
               if (playerDist <= m.telegraphRadius && this.invulnTimer <= 0 && !this.isDowned) {
                 this.applyIncomingDamageToPlayer(Math.round(m.atk * (m.enraged ? 1.85 : 1.62)), true, m.telegraphX, m.telegraphZ);
               }
@@ -3061,6 +3330,9 @@ export class AetherfallEngine {
             m.attackAnimTimer = 0.34;
             this.spawnComboSlashTrail(m.x, m.z, m.rotY, ((4 - (m.comboHitsLeft || 1)) as 1 | 2 | 3), m.enraged ? '#ef4444' : '#f59e0b', 2.05);
             soundEngine.playSfx('slash');
+            if (!this.isDowned && this.invulnTimer > 0 && Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.attackRange + 1.05) {
+              this.tryPerfectDodge();
+            }
             if (!this.isDowned && this.invulnTimer <= 0 && Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.attackRange + 1.05) {
               this.applyIncomingDamageToPlayer(Math.round(m.atk * (m.enraged ? 1.15 : 0.95)), (m.comboHitsLeft || 1) === 1, m.x, m.z);
             }
@@ -3163,6 +3435,9 @@ export class AetherfallEngine {
             m.attackAnimTimer = 0.42;
             m.attackCooldown = m.isMiniBoss ? 1.55 : 1.45;
             soundEngine.playSfx('slash');
+            if (bestDist <= m.attackRange + 0.75 && !this.isDowned && this.invulnTimer > 0 && Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.attackRange + 0.95) {
+              this.tryPerfectDodge();
+            }
             if (bestDist <= m.attackRange + 0.75 && !this.isDowned && this.invulnTimer <= 0) {
               if (Math.hypot(this.playerX - m.x, this.playerZ - m.z) <= m.attackRange + 0.95) {
                 this.applyIncomingDamageToPlayer(m.atk, Boolean(m.isMiniBoss), m.x, m.z);
@@ -3231,6 +3506,7 @@ export class AetherfallEngine {
       );
       if (m.hitFlash > 0) {
         rig.body.position.y += 0.08;
+        rig.body.rotation.x -= 0.1 * Math.min(1, m.hitFlash / 0.15);
       }
 
       // Animate Runic AoE Telegraph Circle if active
@@ -3269,6 +3545,7 @@ export class AetherfallEngine {
           rig.bladeMaterial.emissiveIntensity = 2.9 + Math.sin(elapsed * 8) * 0.6;
         }
       }
+      this.applyMonsterHitFlash(rig, m.hitFlash);
     }
 
     for (let i = this.drops.length - 1; i >= 0; i--) {
@@ -3297,11 +3574,17 @@ export class AetherfallEngine {
     }
   }
 
-  private applyIncomingDamageToPlayer(rawAtk: number, triggerHeavyStagger = false, srcX?: number, srcZ?: number) {
+  private applyIncomingDamageToPlayer(
+    rawAtk: number,
+    triggerHeavyStagger = false,
+    srcX?: number,
+    srcZ?: number,
+    trueDamage = false
+  ) {
     const stats = computePlayerCombatStats(this.profile);
     const mitigation = 100 / (100 + stats.def * 1.35);
     const shieldMult = this.shieldTimer > 0 ? 0.45 : 1.0;
-    const dmg = Math.max(6, Math.round(rawAtk * mitigation * shieldMult));
+    const dmg = Math.max(6, Math.round(rawAtk * (trueDamage ? 1 : mitigation) * shieldMult));
     this.hp = Math.max(0, this.hp - dmg);
     this.spawnFloatingText(`-${dmg}`, new THREE.Vector3(this.playerX, 2.0, this.playerZ), 'playerHit');
 
@@ -3491,6 +3774,7 @@ export class AetherfallEngine {
     this.clearLobbyCompanions();
     this.clearBattleEntities();
     if (this.envHandle) this.envHandle.dispose();
+    this.disposeAmbientParticles();
     this.shadowTex.dispose();
     this.runicTelegraphTex.dispose();
     this.composer?.dispose();
