@@ -226,6 +226,7 @@ export interface QuickChatMessage {
 export interface RedeemCodeRecord {
   code: string;
   reward_gold: number;
+  reward_crystals?: number;
   reward_tickets: number;
   reward_title: string | null;
   description: string;
