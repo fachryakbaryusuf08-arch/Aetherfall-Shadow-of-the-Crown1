@@ -476,6 +476,10 @@ export async function redeemGiftCode(
     summon_tickets: profile.summon_tickets + (record.reward_tickets || 0),
     unlocked_titles: nextTitles,
     claimed_codes: [...profile.claimed_codes, code],
+    meta: {
+      ...profile.meta,
+      crystals: (profile.meta.crystals || 0) + (record.reward_crystals || 0),
+    },
   };
 
   const ok = await savePlayerToCloud(updated);
