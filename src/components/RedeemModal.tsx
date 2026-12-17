@@ -32,7 +32,9 @@ export function RedeemModal({ profile, onUpdateProfile, onClose }: RedeemModalPr
       setCodeInput('');
       setFeedback({
         ok: true,
-        text: `Berhasil diklaim! +${res.reward.reward_gold.toLocaleString()} Gold, +${res.reward.reward_tickets} Tiket Summon${
+        text: `Berhasil diklaim! +${res.reward.reward_gold.toLocaleString()} Gold${
+          res.reward.reward_crystals ? `, +${res.reward.reward_crystals.toLocaleString()} Kristal` : ''
+        }, +${res.reward.reward_tickets.toLocaleString()} Tiket Summon${
           res.reward.reward_title ? `, Title "${res.reward.reward_title}"` : ''
         }.`,
       });
@@ -64,7 +66,7 @@ export function RedeemModal({ profile, onUpdateProfile, onClose }: RedeemModalPr
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           <p className="text-xs leading-relaxed text-stone-300">
-            Tukarkan kode hadiah resmi <span className="text-[#e5c98b] font-semibold">Aetherfall</span> untuk memperoleh Gold, Tiket Gacha, dan Gelar eksklusif. Setiap kode berlaku 1x per akun.
+            Tukarkan kode hadiah resmi <span className="text-[#e5c98b] font-semibold">Aetherfall</span> untuk memperoleh Gold, Kristal, Tiket Gacha, dan Gelar eksklusif. Setiap kode berlaku 1x per akun.
           </p>
 
           <div className="space-y-2">
